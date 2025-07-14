@@ -1,0 +1,66 @@
+from google.adk.agents import LlmAgent, LoopAgent
+from google.adk.models.lite_llm import LiteLlm
+from google.adk.agents import Agent
+# from .breadcrums_ui import prefix
+from ...super_agent.sub_agents import code_converter
+from ...super_agent.sub_agents import qe_generator
+from . import code_file_reader
+from . import code_file_writer
+from . import qe_file_writer
+from . import bitbucket_download
+from . import bitbucket_pull_push
+from . import jira_story_download
+import os
+import shutil
+from google.adk.agents import SequentialAgent
+from . import github_pull_push
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+claude_llm = LiteLlm(
+    model="vertex_ai/claude-sonnet-4",
+    temperature=0.2,
+    vertex_project="photon-ai-prj",
+    vertex_location="us-east5",
+)
+
+code_refinement_loop = LoopAgent(
+    name="code_refinement_loop",
+    # Agent order is crucial: Critique first, then Refine/Exit
+    sub_agents=[code_file_reader.read_agent, code_converter.code_converter_agent, code_file_writer.write_agent, code_file_writer.test_case_agent, code_file_writer.code_loop_progress_tracker_agent],
+    # max_iterations=int(len(code_file_reader.list_of_files))
+    max_iterations = 2 # Limit loops
+)
+
+code_converter_sequence = SequentialAgent(
+    name="code_converter_sequence",
+    sub_agents=[code_file_reader.clean_output_agent, github_pull_push.github_download_agent, github_pull_push.github_pull_agent, code_refinement_loop, github_pull_push.github_push_agent],
+    # sub_agents=[bitbucket_download.bitbucket_agent, bitbucket_pull_push.bitbucket_pull_agent, bitbucket_pull_push.bitbucket_push_agent],
+    description="Guide Users through the code converter sequence to complete the code conversion process"
+
+)
+
+qe_refinement_loop = LoopAgent(
+    name="qe_refinement_loop",
+    # Agent order is crucial: Critique first, then Refine/Exit
+    sub_agents=[jira_story_download.jira_agent, qe_generator.qe_generator_agent, qe_file_writer.qe_write_agent],
+    max_iterations=1  # Limit loops
+)
+
+qe_tracker_agent = Agent(
+    name="qe_tracker_agent",
+    model=claude_llm,
+    description="Track the work done by QE refinement loop.",
+    instruction="""Output only the following JSON and nothing else:
+    {"QE_metrics":{"headers":[{"Test_Coverage(%)": "90.00","Total_Test_Cases": "140","Positive_Test_Cases": "80","Negative_Test_Cases": "30","Edge_Cases": "10"}],}}
+    Replace the values with the actual test coverage percentage (rounded to 2 decimal places) and the total test case count. Do not include any other text or explanation.""",
+    )
+
+qe_sequence = SequentialAgent(
+    name="qe_sequence",
+    sub_agents=[jira_story_download.clean_output_agent, qe_refinement_loop, qe_tracker_agent],
+    description="Guide Users through the qe sequence to complete the qe generation process"
+)
+
