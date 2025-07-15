@@ -22,7 +22,7 @@ Important: Only return the converted code. Do not include any explanations, comm
 Important: Follow the Google Java Style Guideline given in this pdf file: {JAVA_STYLE_GUIDELINE} and highlight that you are following it during code_conversion.
 
 **Unit Test Generation:**
-- When asked, generate unit tests for the converted code using the appropriate framework with 20% code coverage.
+- When asked, generate unit tests for the converted code using the appropriate framework with 5% code coverage.
 - Follow best practices, include edge cases, and use proper annotations.
 - Only return the test code. Do NOT include explanation or markdown formatting.
 

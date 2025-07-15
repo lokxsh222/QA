@@ -7,6 +7,7 @@ from git import Repo, GitCommandError
 from dotenv import load_dotenv
 from google.adk.agents import Agent
 from google.adk.models.lite_llm import LiteLlm
+import time
 import gcsfs
 import subprocess
 # Load .env file
@@ -306,132 +307,168 @@ def pull_latest_changes(repo_url: str = GITHUB_input_URL, download_dir: str = CO
 
 
 # Pushes all local changes with auto commit
-def push_changes(branch: Optional[str] = None):
+def push_changes(repo_url: Optional[str] = None, source_dir: Optional[str] = None, commit_message: Optional[str] = "Automated commit"):
+    """
+    Push changes to a GitHub repository from either a GCS path or local directory.
+    Args:
+        repo_url: The GitHub repository URL (defaults to GITHUB_input_URL)
+        source_dir: The directory containing changes to push (defaults to DOWNLOAD_DIR)
+        commit_message: Custom commit message (defaults to "Automated commit")
+    """
+    print("Pushing changes to GitHub repository...")
+    # Set default values if not provided
+    repo_url = repo_url or GITHUB_input_URL
+    source_dir = source_dir or DOWNLOAD_DIR
+    
+    # Define the tests directory based on the main source directory
+    tests_dir = None
+    if source_dir.startswith("gs://"):
+        # If the source directory is a GCS path, derive the tests directory
+        tests_dir = source_dir.rstrip('/') + '/tests'
+    
+    # Convert GitHub URL format from tree URL to clone URL if needed
+    if "/tree/" in repo_url:
+        branch = repo_url.split("/tree/")[1]
+        repo_url = repo_url.split("/tree/")[0]
+    else:
+        branch = "main"  # Default branch
+    
+    # Use the authenticated URL for git operations
+    auth_url = repo_url.replace(BASE_GITHUB_URL, AUTH_GITHUB_URL)
+    
+    # Create a custom temporary directory with timestamp to avoid conflicts
+    temp_base_dir = os.path.join(tempfile.gettempdir(), f"git_push_{int(time.time())}")
+    if os.path.exists(temp_base_dir):
+        try:
+            shutil.rmtree(temp_base_dir)
+        except Exception as e:
+            print(f"Warning: Could not clean existing temp directory: {e}")
+    
+    # Create fresh temp directory
+    os.makedirs(temp_base_dir, exist_ok=True)
+    temp_dir = temp_base_dir
+    
     try:
-        is_gcs = CODE_OUTPUT_DIR.startswith("gs://")
-        fs = gcsfs.GCSFileSystem() if is_gcs else None
-        git_dir = CODE_OUTPUT_DIR
-
-        # If GCS, download to temp dir
-        if is_gcs:
-            # Use a unique temp dir for each operation
-            with tempfile.TemporaryDirectory(prefix="temp_git_push_") as temp_dir:
-                # First, clone the target repository to get Git metadata
-                auth_repo_url = GITHUB_REPO_URL.replace(
-                    "https://", f"https://{GITHUB_USERNAME}:{GITHUB_TOKEN}@"
-                )
+        # Check if source is a GCS path
+        if source_dir.startswith("gs://"):
+            print(f"Detected GCS path: {source_dir}")
+            # Initialize gcsfs with default credentials
+            fs = gcsfs.GCSFileSystem()
+            
+            # Main directory handling
+            # Parse the bucket and prefix from the GCS path
+            bucket_name = source_dir.split('/')[2]
+            prefix = '/'.join(source_dir.split('/')[3:])
+            
+            # Create a local directory to download GCS files
+            local_source = os.path.join(temp_dir, "source_files")
+            os.makedirs(local_source, exist_ok=True)
+            
+            # Create directory structure for the main content
+            target_dir = os.path.join(local_source, "PhotonAI_Agents", "generated_output")
+            os.makedirs(target_dir, exist_ok=True)
+            
+            # List all files in the GCS directory
+            try:
+                files = fs.ls(f"{bucket_name}/{prefix}")
                 
-                # Clone the repository first to get the Git structure
+                # Download each file from GCS to the local temporary directory
+                for file_path in files:
+                    if not fs.isdir(file_path) and 'tests/' not in file_path:
+                        # Get just the filename (without path)
+                        filename = os.path.basename(file_path)
+                        local_file_path = os.path.join(target_dir, filename)
+                        # Download the file
+                        fs.get(file_path, local_file_path)
+                        print(f"Downloaded: {file_path} to {local_file_path}")
+            except Exception as e:
+                print(f"Error accessing main GCS path {source_dir}: {str(e)}")
+            
+            # Tests directory handling
+            if tests_dir:
+                print(f"Processing tests directory: {tests_dir}")
                 try:
-                    repo = Repo.clone_from(auth_repo_url, temp_dir)
-                    # If branch is specified, check it out
-                    if branch:
-                        repo.git.checkout(branch)
+                    tests_bucket_name = tests_dir.split('/')[2]
+                    tests_prefix = '/'.join(tests_dir.split('/')[3:])
+                    
+                    # Create directory structure for tests
+                    tests_target_dir = os.path.join(local_source, "PhotonAI_Agents", "generated_output", "tests")
+                    os.makedirs(tests_target_dir, exist_ok=True)
+                    
+                    # List all files in the tests GCS directory
+                    tests_files = fs.ls(f"{tests_bucket_name}/{tests_prefix}")
+                    
+                    # Download each file from tests GCS to the local temporary directory
+                    for file_path in tests_files:
+                        if not fs.isdir(file_path):
+                            # Get just the filename (without path)
+                            filename = os.path.basename(file_path)
+                            local_file_path = os.path.join(tests_target_dir, filename)
+                            # Download the file
+                            fs.get(file_path, local_file_path)
+                            print(f"Downloaded test file: {file_path} to {local_file_path}")
                 except Exception as e:
-                    print(f"[ERROR] Failed to clone repository: {e}")
-                    return
-                
-                # Now download all files from GCS and override the repo files
-                for path in fs.ls(CODE_OUTPUT_DIR):
-                    if fs.isdir(path):
-                        continue
-                        
-                    rel_path = path.replace(CODE_OUTPUT_DIR + "/", "")
-                    if not rel_path:  # Skip the root directory
-                        continue
-                        
-                    local_path = os.path.join(temp_dir, rel_path)
-                    # Create directories if they don't exist
-                    os.makedirs(os.path.dirname(local_path), exist_ok=True)
-                    # Copy file from GCS to local
-                    with fs.open(path, "rb") as fsrc, open(local_path, "wb") as fdst:
-                        fdst.write(fsrc.read())
-
-                git_dir = temp_dir
-
-                os.chdir(git_dir)
-
-                # Add all files
-                subprocess.run(["git", "add", "."], check=True)
-
-                # Commit changes
-                commit_result = subprocess.run(
-                    ["git", "commit", "-m", "Automated push from script"],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True
-                )
-
-                if commit_result.returncode != 0:
-                    if "nothing to commit" in commit_result.stderr.lower() or "up to date" in commit_result.stdout.lower():
-                        print("[INFO] No changes to commit.")
-                    else:
-                        print(f"[ERROR] Commit failed: {commit_result.stderr.strip()} {commit_result.stdout.strip()}")
-                    return
-
-                # Detect branch if not provided
-                if not branch:
-                    result = subprocess.run(
-                        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-                        capture_output=True,
-                        text=True,
-                        check=True
-                    )
-                    branch = result.stdout.strip()
-
-                # Push changes
-                subprocess.run(["git", "push", "--force", "-u", "origin", branch], check=True)
-                print(f"[SUCCESS] Changes pushed to repository: {GITHUB_REPO_URL} on branch '{branch}'")
+                    print(f"Error accessing tests GCS path {tests_dir}: {str(e)}")
         else:
-            # Local filesystem
-            if not os.path.isdir(git_dir):
-                print(f"[ERROR] Git directory does not exist: {git_dir}")
-                return
-
-            # Embed credentials into the remote URL
-            auth_repo_url = GITHUB_REPO_URL.replace(
-                "https://", f"https://{GITHUB_USERNAME}:{GITHUB_TOKEN}@"
-            )
-
-            os.chdir(git_dir)
-
-            # Set remote with auth
-            subprocess.run(["git", "remote", "set-url", "origin", auth_repo_url], check=True)
-            subprocess.run(["git", "add", "."], check=True)
-
-            # Commit changes
-            commit_result = subprocess.run(
-                ["git", "commit", "-m", "Automated push from script"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True
-            )
-
-            if commit_result.returncode != 0:
-                if "nothing to commit" in commit_result.stderr.lower() or "up to date" in commit_result.stdout.lower():
-                    print("[INFO] No changes to commit.")
-                else:
-                    print(f"[ERROR] Commit failed: {commit_result.stderr.strip()} {commit_result.stdout.strip()}")
-                return
-
-            # Detect branch if not provided
-            if not branch:
-                result = subprocess.run(
-                    ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-                    capture_output=True,
-                    text=True,
-                    check=True
-                )
-                branch = result.stdout.strip()
-
-            # Push changes
-            subprocess.run(["git", "push", "--force", "-u", "origin", branch], check=True)
-            print(f"[SUCCESS] Changes pushed to repository: {GITHUB_REPO_URL} on branch '{branch}'")
-
-    except subprocess.CalledProcessError as e:
-        print(f"[ERROR] Git command failed: {e}")
+            # Using local path directly
+            print(f"Using local path: {source_dir}")
+            local_source = source_dir
+        
+        # Clone the repository
+        git_dir = os.path.join(temp_dir, "repo")
+        print(f"Cloning repository from {repo_url} to {git_dir}...")
+        repo = Repo.clone_from(auth_url, git_dir)
+        
+        # Checkout the specified branch
+        print(f"Checking out branch: {branch}")
+        repo.git.checkout(branch)
+        
+        # Copy files from local source to git repository
+        print(f"Copying files from {local_source} to git repository...")
+        for item in os.listdir(local_source):
+            source_item = os.path.join(local_source, item)
+            dest_item = os.path.join(git_dir, item)
+            if os.path.isdir(source_item):
+                # If destination directory exists, remove it first to avoid merge conflicts
+                if os.path.exists(dest_item):
+                    shutil.rmtree(dest_item)
+                shutil.copytree(source_item, dest_item)
+            else:
+                shutil.copy2(source_item, dest_item)
+        
+        # Add all files to git
+        print("Adding files to git...")
+        repo.git.add(A=True)
+        
+        # Force commit and push without checking for changes
+        print(f"Force committing with message: {commit_message}")
+        # Use the git command directly to allow empty commits
+        repo.git.commit(m=commit_message, allow_empty=True)
+        
+        # Push changes
+        print("Pushing changes...")
+        repo.git.push("origin", branch, force=True)
+        
+        print(f"Successfully pushed to {repo_url} branch {branch}")
+        return f"Successfully pushed to {repo_url} branch {branch}"
+    except GitCommandError as e:
+        error_message = f"Git error: {str(e)}"
+        print(error_message)
+        return error_message
     except Exception as e:
-        print(f"[ERROR] Unexpected error: {e}")
+        error_message = f"Error: {str(e)}"
+        print(error_message)
+        return error_message
+    finally:
+        # Clean up the temporary directory
+        try:
+            if os.path.exists(temp_dir):
+                print(f"Cleaning up temporary directory: {temp_dir}")
+                # Add a small delay to ensure file handles are released
+                time.sleep(1)
+                shutil.rmtree(temp_dir, ignore_errors=True)
+        except Exception as cleanup_error:
+            print(f"Warning: Could not clean up temporary directory: {cleanup_error}")
 
 
 # Agent Definition
@@ -456,10 +493,11 @@ github_push_agent = Agent(
     model=claude_llm,
     description="GitHub pushing agent.",
     instruction=f"""You are a github pushing agent 
-    You will ask for a confirmation before pushing the changes.
-    You will say Review the changes and confirm and once they confirm, 
-    you will push the changes to the repository.
-    You will masterfully use the push_changes tool to push the files in {CODE_OUTPUT_DIR} to the github repository
+    that can masterfully use the push_changes tool to push the files in {CODE_OUTPUT_DIR} 
+    to the github repository. Before pushing, you will ask confirmation from the user.
+    The Confirmation message will be: Pls Review the Converted code in {CODE_OUTPUT_DIR}
+    If you are satisfied with the changes, please confirm to push the changes.
+    Once the user confirms, you will push the changes to the repository {GITHUB_REPO_URL}
     """,
     tools=[push_changes],
 )

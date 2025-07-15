@@ -3,6 +3,7 @@ from google.adk.agents import Agent
 from dotenv import load_dotenv
 import os
 from .tools import file_loops
+from .sub_agents.drmseq_agent.drm_agent.agent import drm_agent
 # from openai import AzureOpenAI
 from super_flow_agent.super_agent.tools.breadcrums_ui import prefix
 from google.adk.models.lite_llm import LiteLlm
@@ -46,7 +47,7 @@ super_agent = Agent(
     instruction=prompt.super_agent_PROMPT,
     output_key="corporate_coding_solution_output",
     # sub_agents=[file_loops.clean_output_agent, file_loops.code_converter_sequence, file_loops.qe_refinement_loop],
-    sub_agents=[file_loops.code_converter_sequence, file_loops.qe_sequence],
+    sub_agents=[file_loops.code_converter_sequence, file_loops.qe_sequence, drm_agent],
 
 )
 
