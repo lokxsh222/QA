@@ -10,6 +10,7 @@ from . import qe_file_writer
 from . import bitbucket_download
 from . import bitbucket_pull_push
 from . import jira_story_download
+from . import confluence_downloader
 import os
 import shutil
 from google.adk.agents import SequentialAgent
@@ -29,14 +30,14 @@ claude_llm = LiteLlm(
 code_refinement_loop = LoopAgent(
     name="code_refinement_loop",
     # Agent order is crucial: Critique first, then Refine/Exit
-    sub_agents=[code_file_reader.read_agent, code_converter.code_converter_agent, code_file_writer.write_agent, code_file_writer.test_case_agent, code_file_writer.code_loop_progress_tracker_agent],
+    sub_agents=[code_file_reader.read_agent, code_converter.code_converter_agent, code_file_writer.write_agent, code_file_writer.code_loop_progress_tracker_agent],
     # max_iterations=int(len(code_file_reader.list_of_files))
     max_iterations = 2 # Limit loops
 )
 
 code_converter_sequence = SequentialAgent(
     name="code_converter_sequence",
-    sub_agents=[code_file_reader.clean_output_agent, github_pull_push.github_download_agent, github_pull_push.github_pull_agent, code_refinement_loop, github_pull_push.github_push_agent],
+    sub_agents=[code_file_reader.clean_output_agent,confluence_downloader.confluence_agent , github_pull_push.github_download_agent, github_pull_push.github_pull_agent, code_refinement_loop, code_file_writer.test_case_agent, github_pull_push.github_push_agent],
     # sub_agents=[bitbucket_download.bitbucket_agent, bitbucket_pull_push.bitbucket_pull_agent, bitbucket_pull_push.bitbucket_push_agent],
     description="Guide Users through the code converter sequence to complete the code conversion process"
 

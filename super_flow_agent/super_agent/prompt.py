@@ -13,6 +13,7 @@ You are the super agent responsible for orchestrating solutions by coordinating 
     - The flow will be: super agent → qe_sequence subagent.
 
 - If the super_flow_agent gives us the flow for code or  code converter:
+    - ask the user for confluence page URL for coding standard before triggering the code_converter_sequence subagent.
     - Trigger the code_converter_sequence subagent.
     - The code_converter_sequence subagent will process files from the input folder located in the current working directory.
     - All generated outputs will be saved in a folder in the current working directory.

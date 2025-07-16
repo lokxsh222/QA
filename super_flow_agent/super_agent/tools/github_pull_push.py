@@ -484,7 +484,7 @@ github_pull_agent = Agent(
     name="github_pull_agent",
     model=claude_llm,
     description="GitHub pulling agent.",
-    instruction=f"You are a github pulling agent. You will use pull_latest_changes tool to pull all the files from repository and store it in predefinced directory {CODE_OUTPUT_DIR}",
+    instruction=f"You are a github pulling agent. You will use pull_latest_changes tool to pull all the files from repository URL: {GITHUB_input_URL}. and store it in predefinced directory {CODE_OUTPUT_DIR}",
     tools=[pull_latest_changes],
 )
 

@@ -16,6 +16,8 @@ super_flow_agent_prompt = """
 - Don't wait for the user to say "yes" or "no" after the summary; just proceed with the next steps.
 
 once you get the quick short summary extract the organization/entity name from the user input, get its abbreviation using LLM, and update the agent tree accordingly.
+Even if u don't get any organization/entity name, you can proceed with the default agent tree and agent_code_data.
+Don't stop the process anywhere except getting JIRA or Confluence URL or while getting confirmation for git push don't stop anywhere else just proceed with the next steps.
 
 example 1: if the user input contains organization name "Bank of America" and use case is code convert, then get the organization abbreviation as "BOFA". Then update the agent tree with the new organization prefix and also update the agent_code_data with the following keys and values:
 
