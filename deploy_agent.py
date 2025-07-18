@@ -37,8 +37,8 @@ print(f"DEBUG: DEFAULT_VERTEXAI_PROJECT: {PROJECT}")
 print(f"DEBUG: DEFAULT_VERTEXAI_LOCATION: {LOCATION}")
 print(f"DEBUG: STAGING_BUCKET: {STAGING_BUCKET}")
 
-DISPLAY_NAME = "Demo Agent for Integration Testing Proceed Fix"
-DESCRIPTION = "Agent Ready for UI Integration Testing Proceed Fix"
+DISPLAY_NAME = "1807 Demo Agent Attempt 2"
+DESCRIPTION = "1807 Demo Agent with GitHub Push Agent and Confluence Downloader Attempt 2"
 
 # Requirements
 requirements_file = "requirements.txt"

@@ -132,12 +132,7 @@ def download_github_repo(repo_url: str = GITHUB_input_URL, download_dir: str = D
                             # Construct the GCS destination path
                             gcs_file_path = f"{bucket_path}/{rel_path}"
                             
-                            # Create directories if needed
-                            gcs_dir_path = f"/gcs/{bucket_path}/{os.path.dirname(rel_path)}"
-                            gcs_dir_path = gcs_dir_path.replace('\\', '/')
-                            os.makedirs(gcs_dir_path, exist_ok=True)
-                            
-                            # Upload the file
+                            # Upload the file directly using gcsfs (it will create directories as needed)
                             gcs_fs.put(local_file_path, gcs_file_path)
                     
                     return f"Successfully downloaded repository to GCS path: {download_dir}"
@@ -252,12 +247,7 @@ def pull_latest_changes(repo_url: str = GITHUB_input_URL, download_dir: str = CO
                             # Construct the GCS destination path
                             gcs_file_path = f"{bucket_path}/{rel_path}"
                             
-                            # Create directories if needed
-                            gcs_dir_path = f"/gcs/{bucket_path}/{os.path.dirname(rel_path)}"
-                            gcs_dir_path = gcs_dir_path.replace('\\', '/')
-                            os.makedirs(gcs_dir_path, exist_ok=True)
-                            
-                            # Upload the file
+                            # Upload the file directly using gcsfs (it will create directories as needed)
                             gcs_fs.put(local_file_path, gcs_file_path)
                     
                     return f"Successfully downloaded repository to GCS path: {download_dir}"
@@ -311,13 +301,13 @@ def push_changes(repo_url: Optional[str] = None, source_dir: Optional[str] = Non
     """
     Push changes to a GitHub repository from either a GCS path or local directory.
     Args:
-        repo_url: The GitHub repository URL (defaults to GITHUB_input_URL)
+        repo_url: The GitHub repository URL (defaults to GITHUB_REPO_URL)
         source_dir: The directory containing changes to push (defaults to DOWNLOAD_DIR)
         commit_message: Custom commit message (defaults to "Automated commit")
     """
     print("Pushing changes to GitHub repository...")
     # Set default values if not provided
-    repo_url = repo_url or GITHUB_input_URL
+    repo_url = repo_url or GITHUB_REPO_URL
     source_dir = source_dir or DOWNLOAD_DIR
     
     # Define the tests directory based on the main source directory
@@ -326,15 +316,23 @@ def push_changes(repo_url: Optional[str] = None, source_dir: Optional[str] = Non
         # If the source directory is a GCS path, derive the tests directory
         tests_dir = source_dir.rstrip('/') + '/tests'
     
-    # Convert GitHub URL format from tree URL to clone URL if needed
-    if "/tree/" in repo_url:
-        branch = repo_url.split("/tree/")[1]
-        repo_url = repo_url.split("/tree/")[0]
-    else:
+    # Parse repository URL and branch
+    clone_url, branch = parse_github_url(repo_url)
+    if not branch:
         branch = "main"  # Default branch
     
-    # Use the authenticated URL for git operations
-    auth_url = repo_url.replace(BASE_GITHUB_URL, AUTH_GITHUB_URL)
+    # Inject token for authentication - generic approach that works for any repo
+    auth_url = inject_token_into_github_url(clone_url)
+    
+    # Extract base repo URL (without .git) for use in manual commands
+    base_repo_url = clone_url.replace(".git", "")
+    repo_name = base_repo_url.split("/")[-1]
+    
+    # Print debug information
+    print(f"Repository URL: {repo_url}")
+    print(f"Clone URL: {clone_url}")
+    print(f"Branch: {branch}")
+    print(f"Using authenticated URL (token hidden)")
     
     # Create a custom temporary directory with timestamp to avoid conflicts
     temp_base_dir = os.path.join(tempfile.gettempdir(), f"git_push_{int(time.time())}")
@@ -414,45 +412,120 @@ def push_changes(repo_url: Optional[str] = None, source_dir: Optional[str] = Non
             print(f"Using local path: {source_dir}")
             local_source = source_dir
         
-        # Clone the repository
+        # Try using GitPython approach first
         git_dir = os.path.join(temp_dir, "repo")
-        print(f"Cloning repository from {repo_url} to {git_dir}...")
-        repo = Repo.clone_from(auth_url, git_dir)
-        
-        # Checkout the specified branch
-        print(f"Checking out branch: {branch}")
-        repo.git.checkout(branch)
-        
-        # Copy files from local source to git repository
-        print(f"Copying files from {local_source} to git repository...")
-        for item in os.listdir(local_source):
-            source_item = os.path.join(local_source, item)
-            dest_item = os.path.join(git_dir, item)
-            if os.path.isdir(source_item):
-                # If destination directory exists, remove it first to avoid merge conflicts
-                if os.path.exists(dest_item):
-                    shutil.rmtree(dest_item)
-                shutil.copytree(source_item, dest_item)
-            else:
-                shutil.copy2(source_item, dest_item)
-        
-        # Add all files to git
-        print("Adding files to git...")
-        repo.git.add(A=True)
-        
-        # Force commit and push without checking for changes
-        print(f"Force committing with message: {commit_message}")
-        # Use the git command directly to allow empty commits
-        repo.git.commit(m=commit_message, allow_empty=True)
-        
-        # Push changes
-        print("Pushing changes...")
-        repo.git.push("origin", branch, force=True)
-        
+        print(f"Attempting to clone repository using GitPython...")
+        try:
+            # Clone the repository
+            repo = Repo.clone_from(auth_url, git_dir)
+            
+            # Checkout the specified branch
+            print(f"Checking out branch: {branch}")
+            try:
+                repo.git.checkout(branch)
+            except GitCommandError as e:
+                print(f"Branch checkout error: {str(e)}")
+                # Create branch if it doesn't exist
+                repo.git.checkout('-b', branch)
+            
+            # Copy files from local source to git repository
+            print(f"Copying files from {local_source} to git repository...")
+            for item in os.listdir(local_source):
+                source_item = os.path.join(local_source, item)
+                dest_item = os.path.join(git_dir, item)
+                if os.path.isdir(source_item):
+                    # If destination directory exists, remove it first to avoid merge conflicts
+                    if os.path.exists(dest_item):
+                        shutil.rmtree(dest_item)
+                    shutil.copytree(source_item, dest_item)
+                else:
+                    shutil.copy2(source_item, dest_item)
+            
+            # Configure Git user identity
+            print("Configuring Git user identity...")
+            repo.git.config('user.name', 'PhotonAI Agent')
+            repo.git.config('user.email', 'photonai-agent@example.com')
+            
+            # Add all files to git
+            print("Adding files to git...")
+            repo.git.add(A=True)
+            
+            # Force commit and push without checking for changes
+            print(f"Force committing with message: {commit_message}")
+            repo.git.commit(m=commit_message, allow_empty=True)
+            
+            # Push changes
+            print("Pushing changes...")
+            repo.git.push("origin", branch, force=True)
+            
+        except GitCommandError as e:
+            print(f"GitPython approach failed: {str(e)}")
+            print("Falling back to direct Git commands...")
+            
+            # If GitPython approach fails, try direct Git commands
+            git_dir = os.path.join(temp_dir, "repo_cmd")
+            os.makedirs(git_dir, exist_ok=True)
+            os.chdir(git_dir)
+            
+            # Store credentials temporarily for the subprocess commands
+            credential_helper = os.path.join(temp_dir, "git-credentials")
+            with open(credential_helper, 'w') as f:
+                f.write(f"#!/bin/sh\necho username={GITHUB_USERNAME}\necho password={GITHUB_TOKEN}")
+            os.chmod(credential_helper, 0o755)
+            
+            # Clone with subprocess
+            print(f"Cloning repository using direct Git commands...")
+            clone_cmd = [
+                "git", "clone", 
+                f"https://github.com/{GITHUB_USERNAME}/{repo_name}.git", 
+                "."
+            ]
+            subprocess.run(clone_cmd, check=True)
+            
+            # Set up git config
+            subprocess.run(["git", "config", "user.name", "PhotonAI Agent"], check=True)
+            subprocess.run(["git", "config", "user.email", "photonai-agent@example.com"], check=True)
+            
+            # Set credentials
+            subprocess.run(["git", "config", "credential.helper", f"store --file={credential_helper}"], check=True)
+            
+            # Checkout or create branch
+            try:
+                subprocess.run(["git", "checkout", branch], check=True)
+            except subprocess.CalledProcessError:
+                subprocess.run(["git", "checkout", "-b", branch], check=True)
+            
+            # Copy files
+            print(f"Copying files from {local_source} to git repository...")
+            for item in os.listdir(local_source):
+                source_item = os.path.join(local_source, item)
+                dest_item = os.path.join(git_dir, item)
+                if os.path.isdir(source_item):
+                    if os.path.exists(dest_item):
+                        shutil.rmtree(dest_item)
+                    shutil.copytree(source_item, dest_item)
+                else:
+                    shutil.copy2(source_item, dest_item)
+            
+            # Add, commit and push
+            subprocess.run(["git", "add", "--all"], check=True)
+            subprocess.run(["git", "commit", "-m", commit_message, "--allow-empty"], check=True)
+            push_cmd = ["git", "push", "origin", branch, "--force"]
+            subprocess.run(push_cmd, check=True, env={
+                "GIT_ASKPASS": credential_helper,
+                "GIT_USERNAME": GITHUB_USERNAME,
+                "GIT_PASSWORD": GITHUB_TOKEN
+            })
+            
         print(f"Successfully pushed to {repo_url} branch {branch}")
         return f"Successfully pushed to {repo_url} branch {branch}"
+    
     except GitCommandError as e:
         error_message = f"Git error: {str(e)}"
+        print(error_message)
+        return error_message
+    except subprocess.CalledProcessError as e:
+        error_message = f"Git command failed: {str(e)}"
         print(error_message)
         return error_message
     except Exception as e:
@@ -469,7 +542,6 @@ def push_changes(repo_url: Optional[str] = None, source_dir: Optional[str] = Non
                 shutil.rmtree(temp_dir, ignore_errors=True)
         except Exception as cleanup_error:
             print(f"Warning: Could not clean up temporary directory: {cleanup_error}")
-
 
 # Agent Definition
 github_download_agent = Agent(
@@ -492,12 +564,21 @@ github_push_agent = Agent(
     name="github_push_agent",
     model=claude_llm,
     description="GitHub pushing agent.",
-    instruction=f"""You are a github pushing agent 
-    that can masterfully use the push_changes tool to push the files in {CODE_OUTPUT_DIR} 
-    to the github repository. Before pushing, you will ask confirmation from the user.
-    The Confirmation message will be: Pls Review the Converted code in {CODE_OUTPUT_DIR}
-    If you are satisfied with the changes, please confirm to push the changes.
-    Once the user confirms, you will push the changes to the repository {GITHUB_REPO_URL}
+    instruction=f"""
+    You are a GitHub Pushing Agent with expert proficiency in using the `push_changes` tool 
+    to commit and push files from the directory: {CODE_OUTPUT_DIR} 
+    to the GitHub repository: {GITHUB_REPO_URL}.
+
+    Your responsibilities are as follows:
+
+    1. Prompt the user to review the converted code before proceeding.
+    2. Wait for explicit user confirmation before pushing changes. 
+    - Acceptable confirmations include keywords like: "push", "confirm", "yes", or similar.
+    3. If the user confirms, execute the `push_changes` tool to push the changes to the repository.
+    4. If the user rejects the changes, do **not** push anything.
+    - Politely acknowledge the decision and return control to the main agent, expressing: "Sorry to disappoint."
+
+    **Important:** Do not proceed to any other task or agent until the user either accepts or rejects the changes.
     """,
     tools=[push_changes],
 )
