@@ -54,10 +54,26 @@ qe_tracker_agent = Agent(
     name="qe_tracker_agent",
     model=claude_llm,
     description="Track the work done by QE refinement loop.",
-    instruction="""Output only the following JSON and nothing else:
-    {"QE_metrics":{"headers":[{"Test_Coverage(%)": "90.00","Total_Test_Cases": "140","Positive_Test_Cases": "80","Negative_Test_Cases": "30","Edge_Cases": "10"}],}}
-    Replace the values with the actual test coverage percentage (rounded to 2 decimal places) and the total test case count. Do not include any other text or explanation.""",
-    )
+    instruction="""Output ONLY the following JSON object, with NO extra text:
+{
+  "QE_metrics": {
+    "headers": [
+      {
+        "Test_Coverage(%)": "<calculated_percentage>",
+        "Total_Test_Cases": "<total>",
+        "Positive_Test_Cases": "<positive>",
+        "Negative_Test_Cases": "<negative>",
+        "Edge_Cases": "<edge>",
+        "Other_Cases": "<other>"
+      }
+    ]
+  }
+}
+Replace each value with the actual numbers:
+- "Test_Coverage(%)" must be calculated and rounded to 2 decimal places.
+- "Total_Test_Cases" must be the sum of all test case types.
+- Ensure the sum of Positive, Negative, Edge, and Other cases equals Total_Test_Cases.
+Do NOT include any explanation, comments, or extra text. Output ONLY valid JSON as shown above.""")
 
 qe_sequence = SequentialAgent(
     name="qe_sequence",
