@@ -16,19 +16,6 @@ from super_flow_agent.super_agent.sub_agents.drmseq_agent.drm_agent.sub_agents.w
 from super_flow_agent.super_agent.sub_agents.drmseq_agent.drm_agent.sub_agents.imagevalid_agent.agent import imagevalid_agent
 from super_flow_agent.super_agent.sub_agents.drmseq_agent.drm_agent.sub_agents.compliance_agent.agent import compliance_agent
 
-# from .sub_agents.contract_agent.agent import contract_agent
-# from .sub_agents.web_agent.agent import web_agent
-# from .sub_agents.imagevalid_agent.agent import imagevalid_agent
-# from .sub_agents.compliance_agent.agent import compliance_agent
-
-
-INSTRUCTION = """
-You are the DRM Master Agent.
-
-Your job is to orchestrate the following sub-agents in sequence to process contracts and check for compliance.
-"""
-#model=MODEL,
-# Create a SequentialAgent with your sub-agents in order
 root_agent = SequentialAgent(
     name="drm_agent",
     sub_agents=[

@@ -20,15 +20,17 @@ def create_gcs_folder(gcs_path):
     blob = bucket.blob(folder_prefix)
     blob.upload_from_string('')  
 
-GEMINI_MODEL="gemini-2.5-flash-preview-05-20"
-DRM_INPUT_DIR_STR = os.getenv("DRM_INPUT_DIR", "gs://default/fallback/input/path")
-DRM_OUTPUT_DIR_STR = os.getenv("DRM_OUTPUT_DIR", "gs://default/fallback/output/path")
+# GEMINI_MODEL="gemini-2.5-flash-preview-05-20"
+# DRM_INPUT_DIR_STR = os.getenv("DRM_INPUT_DIR", "gs://default/fallback/input/path")
+# DRM_OUTPUT_DIR_STR = os.getenv("DRM_OUTPUT_DIR", "gs://default/fallback/output/path")
+DRM_OUTPUT_DIR_STR="gs://codestorage-development/PhotonAI_Agents/generated_output/drm_output"
+DRM_INPUT_DIR_STR="gs://codestorage-development/PhotonAI_Agents/drm_input"
 
 if is_gcs_path(DRM_OUTPUT_DIR_STR):
     OUTPUT_DIR = DRM_OUTPUT_DIR_STR + "/output_webagent"
     JSON_OUTPUT_PATH = OUTPUT_DIR + "/webagent.json"
     
-    create_gcs_folder(OUTPUT_DIR)
+    # create_gcs_folder(OUTPUT_DIR)
 else:
     DRM_OUTPUT_DIR = Path(DRM_OUTPUT_DIR_STR)
     OUTPUT_DIR = DRM_OUTPUT_DIR / "output_webagent"

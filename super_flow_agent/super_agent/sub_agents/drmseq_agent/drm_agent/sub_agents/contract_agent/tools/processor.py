@@ -17,8 +17,11 @@ def extract_pdf_texts() -> dict:
         client = storage.Client()
         bucket_name = INPUT_CONTRACT_DIR.split("/")[2]
         prefix = INPUT_CONTRACT_DIR.split("/", 3)[3]
+        print("***********:",prefix)
         bucket = client.bucket(bucket_name)
-        blobs = bucket.list_blobs(prefix=prefix)
+        #blobs = bucket.list_blobs(prefix=prefix)
+        blobs = list(bucket.list_blobs(prefix=prefix))
+        #        print(f" Blobs found: {len(list(blobs))}")
         for blob in blobs:
             if blob.name.endswith(".pdf"):
                 try:
@@ -57,7 +60,8 @@ def extract_pdf_images():
         bucket_name = INPUT_CONTRACT_DIR.split("/")[2]
         prefix = INPUT_CONTRACT_DIR.split("/", 3)[3]
         bucket = client.bucket(bucket_name)
-        blobs = bucket.list_blobs(prefix=prefix)
+        #blobs = bucket.list_blobs(prefix=prefix)
+        blobs = list(bucket.list_blobs(prefix=prefix))
         for blob in blobs:
             if blob.name.endswith(".pdf"):
                 try:
@@ -77,7 +81,8 @@ def extract_pdf_images():
                                 blob_name = "/".join(image_path.split("/")[3:])
                                 img_bucket = client.bucket(bucket_name)
                                 img_blob = img_bucket.blob(blob_name)
-                                img_blob.upload_from_string(image_bytes)
+                                if image_bytes:
+                                    img_blob.upload_from_string(image_bytes)    
                         doc.close()
                 except Exception as e:
                     print(f" Error extracting images from {blob.name}: {e}")
@@ -138,8 +143,11 @@ def save_texts_to_json(texts: dict):
         client = storage.Client()
         bucket = client.bucket(bucket_name)
         blob = bucket.blob(blob_name)
-        blob.upload_from_string(json_buffer.getvalue(), content_type="application/json")
-        print(f" JSON saved to GCS: {gcs_path}")
+        if json_buffer.getvalue():
+            blob.upload_from_string(json_buffer.getvalue(), content_type="application/json")
+            print(f" JSON saved to GCS: {gcs_path}")
+        else:
+            print("No content to upload to GCS.")
     else:
         with METADATA_JSON.open("w", encoding="utf-8") as f:
             json.dump(structured, f, indent=4, ensure_ascii=False)
