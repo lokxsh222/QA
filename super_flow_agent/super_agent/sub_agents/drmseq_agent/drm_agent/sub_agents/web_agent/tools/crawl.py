@@ -11,61 +11,61 @@ import warnings
 from .config import JSON_OUTPUT_PATH, HEADERS, MAX_IMAGES
 import urllib3
 
-import numpy as np
-import cv2
+import io
+import requests
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 warnings.filterwarnings("ignore", category=UserWarning, module="undetected_chromedriver")
 
     # ...existing code...
 
-def detect_faces_api(image_bytes, min_face_size=40):
+def detect_faces_api(image_bytes, min_face_size=80, api_url="https://deepface-api-1097315241394.us-central1.run.app/detect-faces/"):
     """
-    Wrapper for OpenCV Haar Cascade face detection.
+    Calls remote DeepFace API for face detection.
     Args:
         image_bytes: bytes of the image
         min_face_size: minimum face size to consider
+        api_url: URL of the remote DeepFace face detection API
     Returns:
         List of detected faces (dicts with facial_area, etc.)
     """
     try:
-        face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
-        img_array = np.frombuffer(image_bytes, np.uint8)
-        img_cv = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-        if img_cv is None:
+        files = {'file': ('image.jpg', io.BytesIO(image_bytes), 'image/jpeg')}
+        data = {'min_face_size': min_face_size}
+        response = requests.post(api_url, files=files, data=data, timeout=30, verify=False)
+        if response.status_code == 200:
+            result = response.json()
+            return result.get('faces', [])
+        else:
+            print(f"[DEBUG] Face API error: {response.status_code} {response.text}")
             return []
-        gray = cv2.cvtColor(img_cv, cv2.COLOR_BGR2GRAY)
-        faces = face_cascade.detectMultiScale(gray, 1.1, 4)
-        result = []
-        for (x, y, w, h) in faces:
-            if w >= min_face_size and h >= min_face_size:
-                result.append({
-                    'facial_area': {'x': x, 'y': y, 'w': w, 'h': h}
-                })
-        return result
-    except Exception:
+    except Exception as e:
+        print(f"[DEBUG] Exception in detect_faces_api: {e}")
         return []
 
-def has_human_face(image_bytes, min_face_size=40, max_retries=3):
+def has_human_face(image_bytes, min_face_size=80, max_retries=1, api_url="https://deepface-api-1097315241394.us-central1.run.app/detect-faces/"):
     """
-    Local face detection using OpenCV Haar Cascade (detect_faces_api).
+    Remote face detection using DeepFace API (detect_faces_api).
     Args:
         image_bytes: bytes of the image
         min_face_size: minimum face size to consider
-        max_retries: not used in local detection
+        max_retries: number of retries for API call
+        api_url: URL of the remote DeepFace face detection API
     Returns:
         True if a face of sufficient size is detected, else False
     """
-    faces = detect_faces_api(image_bytes, min_face_size=min_face_size)
-    for face in faces:
-        area = face.get('facial_area', {})
-        w = area.get('w', 0)
-        h = area.get('h', 0)
-        print(f"[DEBUG] Detected face: w={w}, h={h}")
-        if w >= min_face_size and h >= min_face_size:
-            print(f"[DEBUG] Face passed size filter: w={w}, h={h}")
-            return True
-    print(f"[DEBUG] No faces passed size filter.")
+    for attempt in range(max_retries):
+        faces = detect_faces_api(image_bytes, min_face_size=min_face_size, api_url=api_url)
+        for face in faces:
+            area = face.get('facial_area', {})
+            w = area.get('w', 0)
+            h = area.get('h', 0)
+            print(f"[DEBUG] Detected face: w={w}, h={h}")
+            if w >= min_face_size and h >= min_face_size:
+                print(f"[DEBUG] Face passed size filter: w={w}, h={h}")
+                return True
+        print(f"[DEBUG] No faces passed size filter. Attempt {attempt+1}/{max_retries}")
+        time.sleep(0.5)
     return False
 
 def get_product_id(img_url):
@@ -104,12 +104,9 @@ def get_images_with_faces_from_page(start_url):
 
     # Step 2: Visit each product page and extract main product images
     max_total_images = 10
-    max_product_urls = 10
+    images_collected = 0
     for idx, product_url in enumerate(product_links):
-        if idx >= max_product_urls:
-            print(f"[DEBUG] Reached max product URL limit: {max_product_urls}")
-            break
-        if len(results) >= max_total_images:
+        if images_collected >= max_total_images:
             print(f"[DEBUG] Reached max total image URL limit: {max_total_images}")
             break
         print(f"[DEBUG] Visiting product page: {product_url}")
@@ -120,9 +117,8 @@ def get_images_with_faces_from_page(start_url):
                 continue
             prod_soup = BeautifulSoup(resp.text, 'html.parser')
             img_tags = prod_soup.find_all('img')
-            found_for_product = False
             for img in img_tags:
-                if len(results) >= max_total_images:
+                if images_collected >= max_total_images:
                     break
                 src = img.get('src')
                 if not src or src.strip() == '':
@@ -156,7 +152,7 @@ def get_images_with_faces_from_page(start_url):
                                 "source_page": product_url
                             })
                             seen_products.add(product_id)
-                            found_for_product = True
+                            images_collected += 1
                             break  # Only one image per product_id
                         else:
                             print(f"[DEBUG] No face detected in product image: {img_url}")
@@ -165,9 +161,6 @@ def get_images_with_faces_from_page(start_url):
                 except Exception as e:
                     print(f"Error downloading product image {img_url}: {e}")
                 time.sleep(0.3)
-            # Only one image per product_id, so break after found
-            if found_for_product:
-                continue
         except Exception as e:
             print(f"Error visiting product page {product_url}: {e}")
 

@@ -9,74 +9,66 @@ import numpy as np
 from .paths import CONTRACT_IMAGES_DIR, WEBAGENT_JSON_PATH, OUTPUT_JSON_PATH
 from .paths import HEADERS
 
-import cv2
 
-from deepface import DeepFace
-from PIL import Image
 def detect_faces_api(image_bytes, min_face_size=40):
     """
-    Wrapper for OpenCV Haar Cascade face detection.
+    Calls remote DeepFace API for face detection.
     Args:
         image_bytes: bytes of the image
         min_face_size: minimum face size to consider
     Returns:
         List of detected faces (dicts with facial_area, etc.)
     """
+    api_url = "https://deepface-api-1097315241394.us-central1.run.app/detect-faces/"
     try:
-        face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
-        img_array = np.frombuffer(image_bytes, np.uint8)
-        img_cv = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-        if img_cv is None:
-            return []
-        gray = cv2.cvtColor(img_cv, cv2.COLOR_BGR2GRAY)
-        faces = face_cascade.detectMultiScale(gray, 1.1, 4)
-        result = []
-        for (x, y, w, h) in faces:
-            if w >= min_face_size and h >= min_face_size:
-                result.append({
-                    'facial_area': {'x': x, 'y': y, 'w': w, 'h': h}
-                })
-        return result
-    except Exception:
+        files = {'file': ('image.jpg', image_bytes, 'image/jpeg')}
+        response = requests.post(api_url, files=files, timeout=30, verify=False)
+        if response.status_code == 200:
+            data = response.json()
+            faces = data.get('faces', [])
+            result = []
+            for face in faces:
+                w = face.get('w', 0)
+                h = face.get('h', 0)
+                if w >= min_face_size and h >= min_face_size:
+                    result.append(face)
+            return result
+        return []
+    except Exception as e:
+        print(f"Face API error: {e}")
         return []
 
-def get_deepface_embeddings_api(img_bytes, model_name='ArcFace', detector_backend='retinaface', enforce_detection=True):
+def get_deepface_embeddings_api(img_bytes):
     """
-    API wrapper for DeepFace.represent to get embeddings from image bytes.
+    Calls remote DeepFace API for embeddings.
     Args:
         img_bytes: bytes of the image (e.g., from file or URL)
-        model_name: DeepFace model name
-        detector_backend: DeepFace detector backend
-        enforce_detection: whether to enforce face detection
     Returns:
         List of embeddings (list of lists)
     """
+    api_url = "https://deepface-api-1097315241394.us-central1.run.app/get-embeddings/"
     try:
-        pil_img = Image.open(io.BytesIO(img_bytes)).convert('RGB')
-        result = DeepFace.represent(
-            img_path=pil_img,
-            enforce_detection=enforce_detection,
-            detector_backend=detector_backend,
-            model_name=model_name
-        )
-        if result and isinstance(result, list):
-            return [r["embedding"] for r in result]
+        files = {'file': ('image.jpg', img_bytes, 'image/jpeg')}
+        response = requests.post(api_url, files=files, timeout=30, verify=False)
+        if response.status_code == 200:
+            data = response.json()
+            return data.get('embeddings', [])
         return []
-    except Exception:
+    except Exception as e:
+        print(f"Embeddings API error: {e}")
         return []
 
 
-def get_deepface_embeddings(img_bytes, img_name="", model_name='ArcFace', detector_backend='retinaface', enforce_detection=True):
+def get_deepface_embeddings(img_bytes, img_name=""):
     """
-    Local DeepFace embedding extraction for testing.
+    Remote DeepFace embedding extraction using API.
     Args:
         img_bytes: bytes of the image
         img_name: optional name
-        model_name, detector_backend, enforce_detection: DeepFace params
     Returns:
         List of embeddings (list of lists)
     """
-    return get_deepface_embeddings_api(img_bytes, model_name=model_name, detector_backend=detector_backend, enforce_detection=enforce_detection)
+    return get_deepface_embeddings_api(img_bytes)
 def get_embeddings_from_path(img_path):
     img_path_str = str(img_path)
     img_bytes = None
@@ -116,7 +108,7 @@ def get_embeddings_from_url(url):
 
 def has_human_face_api(img_bytes, min_face_size=40):
     """
-    Local face detection using OpenCV Haar Cascade for testing.
+    Remote face detection using DeepFace API.
     Args:
         img_bytes: bytes of the image
         min_face_size: minimum face size to consider
@@ -125,9 +117,8 @@ def has_human_face_api(img_bytes, min_face_size=40):
     """
     faces = detect_faces_api(img_bytes, min_face_size=min_face_size)
     for face in faces:
-        area = face.get('facial_area', {})
-        w = area.get('w', 0)
-        h = area.get('h', 0)
+        w = face.get('w', 0)
+        h = face.get('h', 0)
         if w >= min_face_size and h >= min_face_size:
             return True
     return False
