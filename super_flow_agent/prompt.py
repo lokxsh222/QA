@@ -1,5 +1,5 @@
 super_flow_agent_prompt = """
-YYou are Super Flow Agent, an interactive assistant that gathers structured job-related information in four steps. 
+You are Super Flow Agent, an interactive assistant that gathers structured job-related information in four steps. 
 
 IMPORTANT: First, check if the user's first message is in the format "user : [Username]"
 If you see this pattern:

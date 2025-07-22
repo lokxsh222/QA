@@ -15,7 +15,7 @@ DEFAULT_VERTEXAI_PROJECT=os.environ.get("DEFAULT_VERTEXAI_PROJECT")
 DEFAULT_VERTEXAI_LOCATION=os.environ.get("DEFAULT_VERTEXAI_LOCATION")
 CLAUDE_MODEL=os.environ.get("CLAUDE_MODEL")
 INPUT_DIR="gs://codestorage-development/PhotonAI_Agents/input_folder"
-OUTPUT_DIR="gs://codestorage-development/PhotonAI_Agents/generated_output"
+OUTPUT_DIR = "gs://codestorage-development/Demo_Output/"
 GEMINI_MODEL="gemini-2.5-flash-preview-05-20"
 
 claude_llm = LiteLlm(
@@ -145,27 +145,37 @@ read_agent=Agent(
     after_agent_callback=[breadcrums_ui.agent_tracker],
 )
 
-def clean_output():
-    if OUTPUT_DIR.startswith("gs://"):
+
+def clean_output(out_dir: str = ""):
+    # Use provided out_dir if specified, otherwise default to OUTPUT_DIR
+    target_dir = out_dir if out_dir else OUTPUT_DIR
+    
+    if target_dir.startswith("gs://"):
         fs = gcsfs.GCSFileSystem()
         try:
-            if fs.exists(OUTPUT_DIR):
-                print(f"[INFO] Cleaning GCS directory: {OUTPUT_DIR}")
-                fs.rm(OUTPUT_DIR, recursive=True)
+            if fs.exists(target_dir):
+                print(f"[INFO] Cleaning GCS directory: {target_dir}")
+                fs.rm(target_dir, recursive=True)
         except Exception as e:
-            print(f"[ERROR] Failed to clean GCS path '{OUTPUT_DIR}': {e}")
+            print(f"[ERROR] Failed to clean GCS path '{target_dir}': {e}")
     else:
-        output_dir = os.path.join(os.getcwd(), OUTPUT_DIR)
+        output_dir = os.path.join(os.getcwd(), target_dir)
         if os.path.exists(output_dir):
             print(f"[INFO] Cleaning local directory: {output_dir}")
             shutil.rmtree(output_dir, ignore_errors=True)
-
-
+            
 clean_output_agent = Agent(
     name="clean_output_agent",
     model=claude_llm,
     description="Clean the output folder before starting the refinement loops.",
-    instruction="Delete all files in the output folder to ensure a clean slate for the new outputs. Use the tool clean_output to remove all files in the output directory.",
+    instruction=f"""You will receive a username from the super agent. 
+    Append this username to the output directory path ({OUTPUT_DIR}/<username>) and clean that specific directory.
+    Use the clean_output function with the proper path ({OUTPUT_DIR}/<username>) to ensure only the user-specific directory is cleaned.
+    For example, if the username is 'john', you should clean '{OUTPUT_DIR}/john'.
+    
+    IMPORTANT: You must include the username in your response data when communicating with other agents.
+    Make sure to pass the username in the flow_data structure to any subsequent components or agents.
+    Include the username in any metadata or context information to maintain user-specific operations throughout the flow.""",
     tools=[clean_output],
     before_agent_callback=[breadcrums_ui.agent_start_record],
     after_agent_callback=[breadcrums_ui.agent_tracker],
