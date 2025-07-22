@@ -20,9 +20,11 @@ def create_gcs_folder(gcs_path):
     blob = bucket.blob(folder_prefix)
     blob.upload_from_string('')  
     
-GEMINI_MODEL = os.getenv("GEMINI_MODEL")
-DRM_INPUT_DIR_STR = os.getenv("DRM_INPUT_DIR", "gs://default/fallback/input/path")
-DRM_OUTPUT_DIR_STR = os.getenv("DRM_OUTPUT_DIR", "gs://default/fallback/output/path")
+# GEMINI_MODEL = os.getenv("GEMINI_MODEL")
+# DRM_INPUT_DIR_STR = "gs://default/fallback/input/path"
+# DRM_OUTPUT_DIR_STR = "gs://default/fallback/output/path"
+DRM_OUTPUT_DIR_STR="gs://codestorage-development/PhotonAI_Agents/generated_output/drm_output"
+DRM_INPUT_DIR_STR="gs://codestorage-development/PhotonAI_Agents/drm_input"
 
 if is_gcs_path(DRM_OUTPUT_DIR_STR):
     CONTRACT_METADATA_CSV_PATH = DRM_OUTPUT_DIR_STR + "/output_contract/metadata.json"
@@ -31,10 +33,10 @@ if is_gcs_path(DRM_OUTPUT_DIR_STR):
     OUTPUT_DIR = DRM_OUTPUT_DIR_STR + "/output_compliance"
     COMPLIANCE_REPORT_CSV_PATH = OUTPUT_DIR + "/compliance_report.csv"
     
-    create_gcs_folder(os.path.dirname(CONTRACT_METADATA_CSV_PATH))
-    create_gcs_folder(os.path.dirname(IMAGE_MATCH_RESULTS_JSON_PATH))
-    create_gcs_folder(os.path.dirname(WEB_AGENT_JSON_PATH))
-    create_gcs_folder(OUTPUT_DIR)
+    # create_gcs_folder(os.path.dirname(CONTRACT_METADATA_CSV_PATH))
+    # create_gcs_folder(os.path.dirname(IMAGE_MATCH_RESULTS_JSON_PATH))
+    # create_gcs_folder(os.path.dirname(WEB_AGENT_JSON_PATH))
+    # create_gcs_folder(OUTPUT_DIR)
 else:
     DRM_OUTPUT_DIR = Path(DRM_OUTPUT_DIR_STR)
     CONTRACT_METADATA_CSV_PATH = DRM_OUTPUT_DIR / "output_contract" / "metadata.json"

@@ -154,4 +154,4 @@ code_loop_progress_tracker_agent = Agent(
         """,
     before_agent_callback=[breadcrums_ui.agent_start_record],
     after_agent_callback=[breadcrums_ui.agent_tracker],
-        )
+)
