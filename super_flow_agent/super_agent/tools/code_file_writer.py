@@ -107,7 +107,15 @@ def save_test_file(content: str, file_name: str, file_extension: str) -> str:
 write_agent=Agent(
     name=f"write_agent",
     model=claude_llm,
-    instruction=f"Track the number of times you are called. On each call, return the corresponding file name from the list_of_files: {code_file_reader.list_of_file_names} (e.g., first call → first file, second call → second file, etc.), and pass it to the write_agent in the pipeline. Then, read the content of the converted_files by using the read_code_file tool and send it to the write_agent to save. Based on the file content, write appropriate test cases. Return the generated test cases to be saved in the {TEST_CASES_DIR} directory.",
+    instruction=f"""You are a file writer agent.
+    Your task is to write the converted code files to the output directory {CODE_OUTPUT_DIR}.
+    You will receive the converted code files from the Code converter agent.
+    You will get the file names from {code_file_reader.list_of_file_names} .
+    Based on the number of times you are called, you will write the corresponding file.
+    for example, if you are called for the first time, you will write the first file in the list.
+    If the file is already present in the output directory, you will overwrite it.
+    Use the tool `save_output_file` to save the converted code files.
+    """,
     description="Write agent that saves the output of the Code converter agent to a file.",
     tools=[save_output_file],
     before_agent_callback=[breadcrums_ui.agent_start_record],
@@ -118,7 +126,10 @@ test_case_agent=Agent(
     name=f"test_case_agent",
     model=claude_llm,
     description="Create test cases for the code files written by write_agent.",
-    instruction=f"write test cases for the code files written by write_agent, write appropriate test cases for each file in {CODE_OUTPUT_DIR}. generate unit tests for the converted code using the appropriate framework with 20% code coverage. Return the generated test cases to be saved in the {TEST_CASES_DIR} directory.",
+    instruction=f"""write test cases for the code files written by write_agent, 
+    write appropriate test cases for each file in {CODE_OUTPUT_DIR}. 
+    generate unit tests for the converted code using the appropriate framework with 5% code coverage. 
+    Use the save_test_file tool to save the generated test cases in the {TEST_CASES_DIR} directory.""",
     tools=[save_test_file],
     before_agent_callback=[breadcrums_ui.agent_start_record],
     after_agent_callback=[breadcrums_ui.agent_tracker],

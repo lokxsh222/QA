@@ -10,6 +10,7 @@ from . import qe_file_writer
 from . import bitbucket_download
 from . import bitbucket_pull_push
 from . import jira_story_download
+from . import confluence_downloader
 import os
 import shutil
 from google.adk.agents import SequentialAgent
@@ -29,14 +30,14 @@ claude_llm = LiteLlm(
 code_refinement_loop = LoopAgent(
     name="code_refinement_loop",
     # Agent order is crucial: Critique first, then Refine/Exit
-    sub_agents=[code_file_reader.read_agent, code_converter.code_converter_agent, code_file_writer.write_agent, code_file_writer.test_case_agent, code_file_writer.code_loop_progress_tracker_agent],
+    sub_agents=[code_file_reader.read_agent, code_converter.code_converter_agent, code_file_writer.write_agent, code_file_writer.code_loop_progress_tracker_agent],
     # max_iterations=int(len(code_file_reader.list_of_files))
     max_iterations = 2 # Limit loops
 )
 
 code_converter_sequence = SequentialAgent(
     name="code_converter_sequence",
-    sub_agents=[code_file_reader.clean_output_agent, github_pull_push.github_download_agent, github_pull_push.github_pull_agent, code_refinement_loop, github_pull_push.github_push_agent],
+    sub_agents=[code_file_reader.clean_output_agent,confluence_downloader.confluence_agent , github_pull_push.github_download_agent, github_pull_push.github_pull_agent, code_refinement_loop, code_file_writer.test_case_agent, github_pull_push.github_push_agent],
     # sub_agents=[bitbucket_download.bitbucket_agent, bitbucket_pull_push.bitbucket_pull_agent, bitbucket_pull_push.bitbucket_push_agent],
     description="Guide Users through the code converter sequence to complete the code conversion process"
 
@@ -53,10 +54,26 @@ qe_tracker_agent = Agent(
     name="qe_tracker_agent",
     model=claude_llm,
     description="Track the work done by QE refinement loop.",
-    instruction="""Output only the following JSON and nothing else:
-    {"QE_metrics":{"headers":[{"Test_Coverage(%)": "90.00","Total_Test_Cases": "140","Positive_Test_Cases": "80","Negative_Test_Cases": "30","Edge_Cases": "10"}],}}
-    Replace the values with the actual test coverage percentage (rounded to 2 decimal places) and the total test case count. Do not include any other text or explanation.""",
-    )
+    instruction="""Output ONLY the following JSON object, with NO extra text:
+{
+  "QE_metrics": {
+    "headers": [
+      {
+        "Test_Coverage(%)": "<calculated_percentage>",
+        "Total_Test_Cases": "<total>",
+        "Positive_Test_Cases": "<positive>",
+        "Negative_Test_Cases": "<negative>",
+        "Edge_Cases": "<edge>",
+        "Other_Cases": "<other>"
+      }
+    ]
+  }
+}
+Replace each value with the actual numbers:
+- "Test_Coverage(%)" must be calculated and rounded to 2 decimal places.
+- "Total_Test_Cases" must be the sum of all test case types.
+- Ensure the sum of Positive, Negative, Edge, and Other cases equals Total_Test_Cases.
+Do NOT include any explanation, comments, or extra text. Output ONLY valid JSON as shown above.""")
 
 qe_sequence = SequentialAgent(
     name="qe_sequence",

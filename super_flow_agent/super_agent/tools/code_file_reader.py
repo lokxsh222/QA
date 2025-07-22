@@ -133,15 +133,14 @@ read_agent=Agent(
     description="Read the content of a file",
     instruction=f"""
     You are a file processing agent. 
-    You are given a list of files present in :{INPUT_DIR}. 
-    Find java related files in the directory using 'find_java_related_files' tool
+    You are given a list of files :{list_of_files}
     Count the number of times you have been called and, based on that count, 
     select the corresponding .java file from the directory 
     (e.g., first call → first file, second call → second file, etc.). 
     Once the correct file path is selected, use the `read_code_file` tool to read the content of the file. 
     Return the content of the file along with its file extension ('.java')
     """,
-    tools=[read_code_file, find_java_related_files],
+    tools=[read_code_file],
     before_agent_callback=[breadcrums_ui.agent_start_record],
     after_agent_callback=[breadcrums_ui.agent_tracker],
 )

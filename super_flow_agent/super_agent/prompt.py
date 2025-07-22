@@ -18,6 +18,13 @@ You are the super agent responsible for orchestrating solutions by coordinating 
     - All generated outputs will be saved in a folder in the current working directory.
     - The flow will be: super agent → code_converter_sequence subagent.
 
+- If the super_flow_agent gives us the flow for DRM or digital rights management or process contracts expiration for models:
+    - ask user for web_url before triggering the drm_agent
+    - Trigger the drm_agent subagent.
+    - The drm_agent subagent will process files from the input folder located in the current working directory.
+    - All generated outputs will be saved in a folder in the current working directory.
+    - The flow will be: super agent → drm_agent subagent.
+
 **Summary:**
 - The super agent always initiates the process and delegates to the appropriate subagent based on the user's use case.
 - The subagent performs the specialized task and returns the output as specified.
