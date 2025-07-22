@@ -37,8 +37,8 @@ print(f"DEBUG: DEFAULT_VERTEXAI_PROJECT: {PROJECT}")
 print(f"DEBUG: DEFAULT_VERTEXAI_LOCATION: {LOCATION}")
 print(f"DEBUG: STAGING_BUCKET: {STAGING_BUCKET}")
 
-DISPLAY_NAME = "2007 Demo Agent with flow update"
-DESCRIPTION = "2007 Demo Agent with flow map update"
+DISPLAY_NAME = "2107 Demo Agent with QE metrics correction"
+DESCRIPTION = "2107 Demo Agent with QE metrics correction and improved flow_data handling"
 
 # Requirements
 requirements_file = "requirements.txt"
