@@ -25,3 +25,5 @@ google-cloud-aiplatform
 GitPython==3.1.43
 jira
 pyyaml
+pandas
+beautifulsoup4
