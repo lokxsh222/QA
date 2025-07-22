@@ -151,5 +151,7 @@ code_loop_progress_tracker_agent = Agent(
         4. Provide the overall completion percentage at the end.
 
         Present all information in a clear and readable format.
-        """
-        )
+        """,
+    before_agent_callback=[breadcrums_ui.agent_start_record],
+    after_agent_callback=[breadcrums_ui.agent_tracker],
+)

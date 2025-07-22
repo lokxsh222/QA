@@ -3,6 +3,7 @@ import requests
 import re
 from google.adk.agents import Agent
 from google.adk.models.lite_llm import LiteLlm
+from . import breadcrums_ui
 
 DEFAULT_CONFLUENCE_URL = "https://photon.atlassian.net/wiki/spaces/P13456/pages/3126722571/Python+-+Coding+Standard+-+Guidelines"
 CONFLUENCE_EMAIL ="sanjay.suresh@photon.com"
@@ -99,4 +100,6 @@ confluence_agent = Agent(
     If the user doesn't provide a specific page URL or ID, use the default Confluence page URL:{DEFAULT_CONFLUENCE_URL} """
     ),
     tools=[get_confluence_page_by_url_or_id, fetch_default_confluence_page, get_attachments_by_url_or_id],
+    before_agent_callback=[breadcrums_ui.agent_start_record],
+    after_agent_callback=[breadcrums_ui.agent_tracker],
 )

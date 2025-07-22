@@ -1,1 +1,1 @@
-"[{\"parent\": \"super_agent\", \"child\": \"drm_agent\"}, {\"parent\": \"drm_agent\", \"child\": \"contract_agent\"}, {\"parent\": \"drm_agent\", \"child\": \"web_agent\"}, {\"parent\": \"drm_agent\", \"child\": \"imagevalid_agent\"}, {\"parent\": \"drm_agent\", \"child\": \"compliance_agent\"}]"
+"[{\"parent\": \"CITI_super_agent\", \"child\": \"CITI_qe_generator_agent\"}, {\"parent\": \"CITI_qe_generator_agent\", \"child\": \"CITI_jira_agent\"}, {\"parent\": \"CITI_qe_generator_agent\", \"child\": \"CITI_qe_write_agent\"}]"

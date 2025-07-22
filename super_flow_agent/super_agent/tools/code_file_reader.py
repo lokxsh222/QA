@@ -167,4 +167,6 @@ clean_output_agent = Agent(
     description="Clean the output folder before starting the refinement loops.",
     instruction="Delete all files in the output folder to ensure a clean slate for the new outputs. Use the tool clean_output to remove all files in the output directory.",
     tools=[clean_output],
+    before_agent_callback=[breadcrums_ui.agent_start_record],
+    after_agent_callback=[breadcrums_ui.agent_tracker],
 )

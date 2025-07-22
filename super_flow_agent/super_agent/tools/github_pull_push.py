@@ -10,6 +10,7 @@ from google.adk.models.lite_llm import LiteLlm
 import time
 import gcsfs
 import subprocess
+from . import breadcrums_ui
 # Load .env file
 load_dotenv()
 
@@ -550,6 +551,8 @@ github_download_agent = Agent(
     description="Download a github repository",
     instruction=(f"You are a repository download agent. You will use download_github_repo tool to download github repo. You are given a github repository URL: {GITHUB_input_URL}. Clone the repository into the specified directory: {DOWNLOAD_DIR}."),
     tools=[download_github_repo],
+    before_agent_callback=[breadcrums_ui.agent_start_record],
+    after_agent_callback=[breadcrums_ui.agent_tracker],
 )
 
 github_pull_agent = Agent(
@@ -558,6 +561,8 @@ github_pull_agent = Agent(
     description="GitHub pulling agent.",
     instruction=f"You are a github pulling agent. You will use pull_latest_changes tool to pull all the files from repository URL: {GITHUB_input_URL}. and store it in predefinced directory {CODE_OUTPUT_DIR}",
     tools=[pull_latest_changes],
+    before_agent_callback=[breadcrums_ui.agent_start_record],
+    after_agent_callback=[breadcrums_ui.agent_tracker],
 )
 
 github_push_agent = Agent(
@@ -581,4 +586,6 @@ github_push_agent = Agent(
     **Important:** Do not proceed to any other task or agent until the user either accepts or rejects the changes.
     """,
     tools=[push_changes],
+    before_agent_callback=[breadcrums_ui.agent_start_record],
+    after_agent_callback=[breadcrums_ui.agent_tracker],
 )

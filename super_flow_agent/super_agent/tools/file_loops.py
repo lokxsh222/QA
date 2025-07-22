@@ -15,6 +15,7 @@ import os
 import shutil
 from google.adk.agents import SequentialAgent
 from . import github_pull_push
+from . import breadcrums_ui
 
 from dotenv import load_dotenv
 
@@ -73,8 +74,10 @@ Replace each value with the actual numbers:
 - "Test_Coverage(%)" must be calculated and rounded to 2 decimal places.
 - "Total_Test_Cases" must be the sum of all test case types.
 - Ensure the sum of Positive, Negative, Edge, and Other cases equals Total_Test_Cases.
-Do NOT include any explanation, comments, or extra text. Output ONLY valid JSON as shown above.""")
-
+Do NOT include any explanation, comments, or extra text. Output ONLY valid JSON as shown above.""",
+    before_agent_callback=[breadcrums_ui.agent_start_record],
+    after_agent_callback=[breadcrums_ui.agent_tracker],
+)
 qe_sequence = SequentialAgent(
     name="qe_sequence",
     sub_agents=[jira_story_download.clean_output_agent, qe_refinement_loop, qe_tracker_agent],
