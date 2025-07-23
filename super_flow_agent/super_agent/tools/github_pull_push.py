@@ -569,11 +569,11 @@ Instructions:
 1. Extract the username from the superagent's message (it will be in the format 'username: <name>' or similar).
 2. If no username is found, use 'Aakash' as the default username.
 3. Use the pull_latest_changes tool to pull all files from repository URL: {GITHUB_input_URL}.
-4. Store the files in the directory: {CODE_OUTPUT_DIR}/<username>/
+4. Store the files in the directory: {CODE_OUTPUT_DIR}/<username>/code_converter_output/
 
 Example:
-- If the message contains 'username: John', pull files to {CODE_OUTPUT_DIR}/John/
-- If no username is found, pull files to {CODE_OUTPUT_DIR}/Aakash/
+- If the message contains 'username: John', pull files to {CODE_OUTPUT_DIR}/John/code_converter_output/
+- If no username is found, pull files to {CODE_OUTPUT_DIR}/Aakash/code_converter_output/
 
 Always confirm the path where you're storing the files to ensure it includes the username.
 """,
@@ -593,7 +593,7 @@ github_push_agent = Agent(
     Instructions:
     1. Extract the username from the superagent's message (format 'username: <name>' or similar)
     2. If no username is found, use 'Aakash' as the default username
-    3. Construct the source directory path: {CODE_OUTPUT_DIR}/<username>/
+    3. Construct the source directory path: {CODE_OUTPUT_DIR}/<username>/code_converter_output/
     4. Prompt the user to review the converted code before proceeding
     5. Wait for explicit user confirmation before pushing changes
        - Acceptable confirmations include keywords like: "push", "confirm", "yes", or similar
@@ -602,8 +602,8 @@ github_push_agent = Agent(
        - Politely acknowledge the decision and return control to the main agent
     
     Example:
-    - If the message contains 'username: John', push files from {CODE_OUTPUT_DIR}/John/ to {GITHUB_REPO_URL}
-    - If no username is found, push files from {CODE_OUTPUT_DIR}/Aakash/ to {GITHUB_REPO_URL}
+    - If the message contains 'username: John', push files from {CODE_OUTPUT_DIR}/John/code_converter_output/ to {GITHUB_REPO_URL}
+    - If no username is found, push files from {CODE_OUTPUT_DIR}/Aakash/code_converter_output/ to {GITHUB_REPO_URL}
     
     **Important:** Do not proceed to any other task or agent until the user either accepts or rejects the changes.
     """,
