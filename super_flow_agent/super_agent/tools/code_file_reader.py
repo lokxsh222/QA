@@ -15,7 +15,7 @@ DEFAULT_VERTEXAI_PROJECT=os.environ.get("DEFAULT_VERTEXAI_PROJECT")
 DEFAULT_VERTEXAI_LOCATION=os.environ.get("DEFAULT_VERTEXAI_LOCATION")
 CLAUDE_MODEL=os.environ.get("CLAUDE_MODEL")
 INPUT_DIR="gs://codestorage-development/PhotonAI_Agents/input_folder"
-OUTPUT_DIR = "gs://codestorage-development/Demo_Output/"
+OUTPUT_DIR = "gs://codestorage-development/Demo_Output"
 GEMINI_MODEL="gemini-2.5-flash-preview-05-20"
 
 claude_llm = LiteLlm(

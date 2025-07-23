@@ -21,7 +21,7 @@ GITHUB_REPO_URL ="https://github.com/Aakash-Thanigaivel/Casual_Git/tree/1107_jul
 GITHUB_input_URL ="https://github.com/Aakash-Thanigaivel/Pulling_Repo/tree/03july" # taking the input repo from here
 DOWNLOAD_DIR = "gs://codestorage-development/PhotonAI_Agents/input_folder"
 GEMINI_MODEL = "gemini-2.5-flash-preview-05-20"
-CODE_OUTPUT_DIR = "gs://codestorage-development/PhotonAI_Agents/generated_output/converted_code"
+CODE_OUTPUT_DIR ="gs://codestorage-development/Demo_Output"
 # Default fallback URL
 DEFAULT_GITHUB_URL = GITHUB_REPO_URL
 DEFAULT_VERTEXAI_PROJECT=os.environ.get("DEFAULT_VERTEXAI_PROJECT")
@@ -194,6 +194,10 @@ def pull_latest_changes(repo_url: str = GITHUB_input_URL, download_dir: str = CO
     Returns:
         str: Message indicating success or failure
     """
+    # Normalize the path to avoid double slashes
+    if download_dir.startswith("gs://"):
+        # Remove any trailing slashes to ensure clean path joining
+        download_dir = download_dir.rstrip("/")
     try:
         print(f"Attempting to download from {repo_url} to {download_dir}")
         
@@ -559,7 +563,20 @@ github_pull_agent = Agent(
     name="github_pull_agent",
     model=claude_llm,
     description="GitHub pulling agent.",
-    instruction=f"You are a github pulling agent. You will use pull_latest_changes tool to pull all the files from repository URL: {GITHUB_input_URL}. and store it in predefinced directory {CODE_OUTPUT_DIR}",
+    instruction=f"""You are a github pulling agent. Your primary task is to pull files from a GitHub repository and store them in a user-specific directory.
+
+Instructions:
+1. Extract the username from the superagent's message (it will be in the format 'username: <name>' or similar).
+2. If no username is found, use 'Aakash' as the default username.
+3. Use the pull_latest_changes tool to pull all files from repository URL: {GITHUB_input_URL}.
+4. Store the files in the directory: {CODE_OUTPUT_DIR}/<username>/
+
+Example:
+- If the message contains 'username: John', pull files to {CODE_OUTPUT_DIR}/John/
+- If no username is found, pull files to {CODE_OUTPUT_DIR}/Aakash/
+
+Always confirm the path where you're storing the files to ensure it includes the username.
+""",
     tools=[pull_latest_changes],
     before_agent_callback=[breadcrums_ui.agent_start_record],
     after_agent_callback=[breadcrums_ui.agent_tracker],
@@ -571,18 +588,23 @@ github_push_agent = Agent(
     description="GitHub pushing agent.",
     instruction=f"""
     You are a GitHub Pushing Agent with expert proficiency in using the `push_changes` tool 
-    to commit and push files from the directory: {CODE_OUTPUT_DIR} 
-    to the GitHub repository: {GITHUB_REPO_URL}.
-
-    Your responsibilities are as follows:
-
-    1. Prompt the user to review the converted code before proceeding.
-    2. Wait for explicit user confirmation before pushing changes. 
-    - Acceptable confirmations include keywords like: "push", "confirm", "yes", or similar.
-    3. If the user confirms, execute the `push_changes` tool to push the changes to the repository.
-    4. If the user rejects the changes, do **not** push anything.
-    - Politely acknowledge the decision and return control to the main agent, expressing: "Sorry to disappoint."
-
+    to commit and push files from a user-specific directory to the GitHub repository: {GITHUB_REPO_URL}.
+    
+    Instructions:
+    1. Extract the username from the superagent's message (format 'username: <name>' or similar)
+    2. If no username is found, use 'Aakash' as the default username
+    3. Construct the source directory path: {CODE_OUTPUT_DIR}/<username>/
+    4. Prompt the user to review the converted code before proceeding
+    5. Wait for explicit user confirmation before pushing changes
+       - Acceptable confirmations include keywords like: "push", "confirm", "yes", or similar
+    6. If the user confirms, execute the `push_changes` tool with the user-specific source directory to push to {GITHUB_REPO_URL}
+    7. If the user rejects the changes, do NOT push anything
+       - Politely acknowledge the decision and return control to the main agent
+    
+    Example:
+    - If the message contains 'username: John', push files from {CODE_OUTPUT_DIR}/John/ to {GITHUB_REPO_URL}
+    - If no username is found, push files from {CODE_OUTPUT_DIR}/Aakash/ to {GITHUB_REPO_URL}
+    
     **Important:** Do not proceed to any other task or agent until the user either accepts or rejects the changes.
     """,
     tools=[push_changes],
