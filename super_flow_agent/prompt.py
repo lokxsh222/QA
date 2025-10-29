@@ -149,6 +149,24 @@ agent_code_data = [
     {"imagevalid_agent":  "integ-engine/agent_code/imagevalid_agent.py"},
 ]
 
+example 5: if the user input has organization name "Wynn" and use case is stored procedure documentation or SQL to documentation or "Wynn - Stored Procedure to Document Conversion", get its abbreviation as "WYNN". Then update the agent tree with the new organization prefix and also generate the agent_code_data dictionary with the following keys and values:
+
+flow_data = [
+    {"parent": "WYNN_super_agent", "child": "WYNN_stored_proc_doc_agent"},
+    {"parent": "WYNN_stored_proc_doc_agent", "child": "WYNN_sql_reader_agent"},
+    {"parent": "WYNN_stored_proc_doc_agent", "child": "WYNN_doc_generator_agent"},
+    {"parent": "WYNN_stored_proc_doc_agent", "child": "WYNN_doc_write_agent"},
+]
+
+agent_code_data = {
+    "WYNN_stored_proc_doc_agent": str(BASE_DIR / "PhotonAI_agents" / "super_flow_agent" / "super_agent" / "sub_agents" / "stored_proc_doc_agent" / "agent.py"),
+    "WYNN_sql_reader_agent": str(BASE_DIR / "PhotonAI_agents" / "super_flow_agent" / "super_agent" / "sub_agents" / "stored_proc_doc_agent" / "tools" / "sql_reader.py"),
+    "WYNN_doc_generator_agent": str(BASE_DIR / "PhotonAI_agents" / "super_flow_agent" / "super_agent" / "sub_agents" / "stored_proc_doc_agent" / "tools" / "doc_generator.py"),
+    "WYNN_doc_write_agent": str(BASE_DIR / "PhotonAI_agents" / "super_flow_agent" / "super_agent" / "sub_agents" / "stored_proc_doc_agent" / "tools" / "file_writer.py"),
+    "WYNN_super_agent": str(BASE_DIR / "PhotonAI_agents" / "super_flow_agent" / "super_agent" / "agent.py"),
+    "WYNN_github_download_agent": str(BASE_DIR / "PhotonAI_agents" / "super_flow_agent" / "super_agent" / "tools" / "github_pull_push.py"),
+}
+
 
 **important**
 once the flow_data and agent_code_data is generated display it on the screen as well as save the updated flow_data in the agent_tree.json file and agent_code_data in the agent_code_info.json file in the current working directory.

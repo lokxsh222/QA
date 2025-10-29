@@ -72,7 +72,7 @@ super_agent = Agent(
     instruction=prompt.super_agent_PROMPT,
     output_key="corporate_coding_solution_output",
     # sub_agents=[file_loops.clean_output_agent, file_loops.code_converter_sequence, file_loops.qe_refinement_loop],
-    sub_agents=[file_loops.code_converter_sequence, file_loops.qe_sequence ,github_push_agent, drm_agent],
+    sub_agents=[file_loops.code_converter_sequence, file_loops.qe_sequence, file_loops.stored_proc_doc_sequence, github_push_agent, drm_agent],
 
 )
 

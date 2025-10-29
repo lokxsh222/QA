@@ -4,6 +4,7 @@ from google.adk.agents import Agent
 # from .breadcrums_ui import prefix
 from ...super_agent.sub_agents import code_converter
 from ...super_agent.sub_agents import qe_generator
+from ...super_agent.sub_agents import stored_proc_doc_agent
 from . import code_file_reader
 from . import code_file_writer
 from . import qe_file_writer
@@ -82,5 +83,33 @@ qe_sequence = SequentialAgent(
     name="qe_sequence",
     sub_agents=[jira_story_download.clean_output_agent, qe_refinement_loop, qe_tracker_agent],
     description="Guide Users through the qe sequence to complete the qe generation process"
+)
+
+# Stored Procedure Documentation imports
+from ...super_agent.sub_agents.stored_proc_doc_agent.tools import sql_reader
+from ...super_agent.sub_agents.stored_proc_doc_agent.tools import doc_generator
+from ...super_agent.sub_agents.stored_proc_doc_agent.tools import file_writer
+
+# Stored Procedure Documentation Loop - processes SQL files iteratively
+stored_proc_doc_loop = LoopAgent(
+    name="stored_proc_doc_loop",
+    sub_agents=[
+        sql_reader.sql_reader_agent,
+        stored_proc_doc_agent.stored_proc_doc_agent,
+        doc_generator.doc_generator_agent,
+        file_writer.write_agent
+    ],
+    max_iterations=50  # Process multiple SQL files
+)
+
+# Stored Procedure Documentation Sequence
+stored_proc_doc_sequence = SequentialAgent(
+    name="stored_proc_doc_sequence",
+    sub_agents=[
+        sql_reader.clean_output_agent,
+        github_pull_push.github_download_agent,  # Download GitHub repo with SQL files
+        stored_proc_doc_loop  # Loop processes all SQL files and generates docs
+    ],
+    description="Guide Users through stored procedure to documentation conversion process"
 )
 
