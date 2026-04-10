@@ -1,7 +1,7 @@
 from fastapi import FastAPI, Request, UploadFile, File, Form
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, JSONResponse
+from fastapi.responses import FileResponse, PlainTextResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 from typing import Optional, Union, Dict, Any, List
@@ -22,6 +22,20 @@ from urllib.parse import urljoin
 # Load environment variables
 from dotenv import load_dotenv
 load_dotenv()
+
+
+def _normalize_payment_subpath() -> str:
+    """Public URL prefix when the payment super-agent is mounted under a gateway path."""
+    raw = os.environ.get("SUB_PATH", "/sub-travel-payment").strip()
+    if not raw or raw == "/":
+        return "/sub-travel-payment"
+    if not raw.startswith("/"):
+        raw = "/" + raw
+    out = raw.rstrip("/")
+    return out if out else "/sub-travel-payment"
+
+
+SUB_PATH = _normalize_payment_subpath()
 
 # Import configuration with schema support
 from config import (
@@ -250,27 +264,30 @@ def get_base_url(request: Optional[Request] = None) -> str:
         # - Containers behind reverse proxies
         # - Different hostnames/domains
         # - HTTPS/HTTP automatically
-        base_url = str(request.base_url).rstrip('/')
-        return base_url
+        base_url = str(request.base_url).rstrip("/")
+    else:
+        # Fallback: Use environment variables or construct from config
+        # Check for explicit base URL
+        base_url_env = os.getenv("BASE_URL") or os.getenv("SERVICE_URL")
+        if base_url_env:
+            base_url = base_url_env.rstrip("/")
+        else:
+            # Check for host and port separately
+            host = os.getenv("HOST", "0.0.0.0")
+            port = SERVICE_PORT
 
-    # Fallback: Use environment variables or construct from config
-    # Check for explicit base URL
-    base_url_env = os.getenv("BASE_URL") or os.getenv("SERVICE_URL")
-    if base_url_env:
-        return base_url_env.rstrip('/')
+            # If host is 0.0.0.0, use localhost for URLs (0.0.0.0 is not a valid URL host)
+            if host == "0.0.0.0":
+                host = "localhost"
 
-    # Check for host and port separately
-    host = os.getenv("HOST", "0.0.0.0")
-    port = SERVICE_PORT
+            # Check if HTTPS is enabled
+            scheme = "https" if os.getenv("HTTPS", "false").lower() == "true" else "http"
+            base_url = f"{scheme}://{host}:{port}"
 
-    # If host is 0.0.0.0, use localhost for URLs (0.0.0.0 is not a valid URL host)
-    if host == "0.0.0.0":
-        host = "localhost"
-
-    # Check if HTTPS is enabled
-    scheme = "https" if os.getenv("HTTPS", "false").lower() == "true" else "http"
-
-    return f"{scheme}://{host}:{port}"
+    sp = SUB_PATH.rstrip("/")
+    if sp and not base_url.rstrip("/").endswith(sp):
+        base_url = f"{base_url}{sp}"
+    return base_url
 
 # Initialize Azure File Share logging from .env file
 azure_fileshare_enabled = os.getenv("AZURE_FILESHARE_ENABLED", "false").lower() == "true"
@@ -566,7 +583,7 @@ async def lifespan(app: FastAPI):
     logger.info("👋 PHTN.AI Super-Agent Framework stopped")
 
 
-app = FastAPI(
+payment_api = FastAPI(
     title="PHTN.AI Super-Agent Framework",
     description="Enterprise multi-agent orchestration platform with high-volume request handling",
     version="1.0.0",
@@ -626,10 +643,10 @@ except Exception as e:
 
 # Add Correlation ID middleware for distributed tracing
 # This must be added before CORS middleware to ensure correlation ID is set first
-app.add_middleware(CorrelationIdMiddleware)
+payment_api.add_middleware(CorrelationIdMiddleware)
 
 # Enable CORS for React development
-app.add_middleware(
+payment_api.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_credentials=True,
@@ -641,12 +658,12 @@ app.add_middleware(
 # Mount static files if dashboard exists
 dashboard_path = Path(__file__).parent / "dashboard" / "build"
 if dashboard_path.exists() and (dashboard_path / "index.html").exists():
-    app.mount("/dashboard", StaticFiles(directory=str(dashboard_path), html=True), name="dashboard")
-    logger.info(f"✅ Dashboard mounted at /dashboard (path: {dashboard_path})")
+    payment_api.mount("/dashboard", StaticFiles(directory=str(dashboard_path), html=True), name="dashboard")
+    logger.info(f"✅ Dashboard mounted at {SUB_PATH}/dashboard (path: {dashboard_path})")
     logger.info(f"   Dashboard files: {list(dashboard_path.glob('*'))[:10]}")  # Log first 10 files
     
     # Add direct route for chat UI
-    @app.get("/chat")
+    @payment_api.get("/chat")
     async def chat_ui():
         """Serve the S2S IVR Chat UI"""
         chat_file = dashboard_path / "chat.html"
@@ -1056,16 +1073,16 @@ async def get_agent_card(request: Optional[Request] = None):
         "auth": {"type": "none"},
     }
 
-@app.post("/_a2a/card")
-@app.get("/_a2a/card")
+@payment_api.post("/_a2a/card")
+@payment_api.get("/_a2a/card")
 async def a2a_card(request: Request):
     return await get_agent_card(request)
 
-@app.get("/.well-known/agent-card.json")
+@payment_api.get("/.well-known/agent-card.json")
 async def wellknown_agent_card(request: Request):
     return await get_agent_card(request)
 
-@app.get("/")
+@payment_api.get("/")
 async def root(request: Request):
     """Root endpoint for basic agent information"""
     # Use schema data if available
@@ -1105,7 +1122,7 @@ async def root(request: Request):
 
     return response
 
-@app.post("/")
+@payment_api.post("/")
 async def root_message(request: dict):
     """Handle direct messaging at root endpoint"""
     from datetime import datetime
@@ -1261,7 +1278,7 @@ def _extract_project_sources(archive_path: str, file_processing_cfg: dict) -> tu
 _extract_smalltalk_sources = _extract_project_sources
 
 
-@app.post("/api/conversion/start")
+@payment_api.post("/api/conversion/start")
 async def start_conversion(
     file: UploadFile = File(...),
     java_version: str = Form("Java 21"),
@@ -1622,7 +1639,7 @@ def _extract_output_artifacts(result: dict, run_output_dir: Path, project_name: 
         logger.error(f"Failed to extract output artifacts: {exc}", exc_info=True)
 
 
-@app.get("/api/conversion/outputs/{run_id}")
+@payment_api.get("/api/conversion/outputs/{run_id}")
 async def list_outputs(run_id: str):
     """List available output files for a completed conversion run."""
     run_dir = OUTPUT_DIR / run_id
@@ -1679,7 +1696,7 @@ def _format_size(size_bytes: int) -> str:
         return f"{size_bytes / (1024 * 1024):.1f} MB"
 
 
-@app.get("/api/conversion/outputs/{run_id}/{filename}")
+@payment_api.get("/api/conversion/outputs/{run_id}/{filename}")
 async def download_output(run_id: str, filename: str):
     """Download a specific output artifact from a completed conversion run."""
     file_path = OUTPUT_DIR / run_id / filename
@@ -1688,7 +1705,7 @@ async def download_output(run_id: str, filename: str):
     return FileResponse(str(file_path), filename=filename)
 
 
-@app.get("/api/conversion/results/{run_id}/{result_type}")
+@payment_api.get("/api/conversion/results/{run_id}/{result_type}")
 async def get_conversion_result(run_id: str, result_type: str):
     """Get parsed conversion result data for dashboard display.
     
@@ -1741,7 +1758,7 @@ async def get_conversion_result(run_id: str, result_type: str):
         return JSONResponse(status_code=500, content={"error": f"Failed to read result: {str(e)}"})
 
 
-@app.get("/api/agent-status/stream")
+@payment_api.get("/api/agent-status/stream")
 async def agent_status_stream(request: Request):
     """
     SSE endpoint for real-time agent status monitoring.
@@ -1894,7 +1911,7 @@ async def agent_status_stream(request: Request):
     
     return EventSourceResponse(event_generator())
 
-@app.get("/api/orchestration-status/stream")
+@payment_api.get("/api/orchestration-status/stream")
 async def orchestration_status_stream(request: Request):
     """SSE endpoint for real-time orchestration progress tracking"""
     
@@ -1918,7 +1935,7 @@ async def orchestration_status_stream(request: Request):
     
     return EventSourceResponse(orchestration_event_generator())
 
-@app.get("/api/metrics")
+@payment_api.get("/api/metrics")
 async def get_metrics():
     """
     Get aggregated metrics for all agents (JSON format).
@@ -1942,7 +1959,7 @@ async def get_metrics():
         }
 
 
-@app.get("/metrics", response_class=PlainTextResponse)
+@payment_api.get("/metrics", response_class=PlainTextResponse)
 async def get_prometheus_metrics():
     """
     Get metrics in Prometheus exposition format.
@@ -1968,7 +1985,7 @@ phtn_super_agent_info{{version="1.0.0"}} 1
 """
 
 
-@app.get("/api/concurrency")
+@payment_api.get("/api/concurrency")
 async def get_concurrency_metrics():
     """
     Get concurrency metrics for high-volume request handling.
@@ -2009,7 +2026,21 @@ async def get_concurrency_metrics():
         }
 
 
-@app.get("/health/live")
+@payment_api.get("/health")
+async def health():
+    """
+    General health for platforms that probe GET /health.
+    Finer checks: /health/live (liveness), /health/ready (readiness).
+    """
+    return {
+        "status": "healthy",
+        "agent": "payment_agent",
+        "pci_compliant": True,
+        "@timestamp": datetime.utcnow().isoformat(),
+    }
+
+
+@payment_api.get("/health/live")
 async def health_live():
     """
     Liveness probe for Kubernetes.
@@ -2020,7 +2051,7 @@ async def health_live():
     return {"status": "alive", "timestamp": datetime.utcnow().isoformat() + "Z"}
 
 
-@app.get("/health/ready")
+@payment_api.get("/health/ready")
 async def health_ready():
     """
     Readiness probe for Kubernetes.
@@ -2091,7 +2122,7 @@ async def health_ready():
             }
         )
 
-@app.get("/api/orchestration/config")
+@payment_api.get("/api/orchestration/config")
 async def get_orchestration_config():
     """Get orchestration configuration details"""
     if USE_DYNAMIC_ORCHESTRATOR and hasattr(orch, 'get_config_summary'):
@@ -2122,7 +2153,7 @@ async def get_orchestration_config():
             }
         }
 
-@app.get("/api/orchestration/workflow")
+@payment_api.get("/api/orchestration/workflow")
 async def get_workflow_visualization():
     """Get workflow visualization data for UI"""
     if USE_DYNAMIC_ORCHESTRATOR and hasattr(orch, 'config'):
@@ -2173,7 +2204,7 @@ async def get_workflow_visualization():
             }
         }
 
-@app.get("/api/sub-agents/health")
+@payment_api.get("/api/sub-agents/health")
 async def get_sub_agents_health():
     """
     Get health status of all configured sub-agents.
@@ -2230,7 +2261,7 @@ async def get_sub_agents_health():
         }
 
 
-@app.get("/api/sub-agents")
+@payment_api.get("/api/sub-agents")
 async def get_sub_agents_config():
     """
     Get configuration of all sub-agents from PHTN-SCHEMA.json.
@@ -2278,7 +2309,7 @@ async def get_sub_agents_config():
 # PRIORITY 1 PRODUCTION FEATURE ENDPOINTS
 # =============================================================================
 
-@app.get("/api/circuit-breaker")
+@payment_api.get("/api/circuit-breaker")
 async def get_circuit_breaker_status():
     """
     Get circuit breaker status for all sub-agents.
@@ -2309,7 +2340,7 @@ async def get_circuit_breaker_status():
         return {"status": "error", "error": str(e)}
 
 
-@app.post("/api/circuit-breaker/reset/{agent_id}")
+@payment_api.post("/api/circuit-breaker/reset/{agent_id}")
 async def reset_circuit_breaker(agent_id: str):
     """
     Manually reset a circuit breaker for an agent.
@@ -2334,7 +2365,7 @@ async def reset_circuit_breaker(agent_id: str):
         return {"status": "error", "error": str(e)}
 
 
-@app.post("/api/circuit-breaker/reset-all")
+@payment_api.post("/api/circuit-breaker/reset-all")
 async def reset_all_circuit_breakers():
     """Reset all circuit breakers."""
     try:
@@ -2355,7 +2386,7 @@ async def reset_all_circuit_breakers():
         return {"status": "error", "error": str(e)}
 
 
-@app.get("/api/schema-validation")
+@payment_api.get("/api/schema-validation")
 async def get_schema_validation_metrics():
     """
     Get schema validation metrics.
@@ -2382,7 +2413,7 @@ async def get_schema_validation_metrics():
         return {"status": "error", "error": str(e)}
 
 
-@app.get("/api/budget")
+@payment_api.get("/api/budget")
 async def get_budget_status():
     """
     Get current budget usage and limits.
@@ -2409,7 +2440,7 @@ async def get_budget_status():
         return {"status": "error", "error": str(e)}
 
 
-@app.get("/api/production-features")
+@payment_api.get("/api/production-features")
 async def get_production_features_status():
     """
     Get status of all Priority 1 production features.
@@ -2470,7 +2501,7 @@ async def get_production_features_status():
 # Priority 2 API Endpoints
 # =============================================================================
 
-@app.get("/api/orchestration-controller")
+@payment_api.get("/api/orchestration-controller")
 async def get_orchestration_controller_status():
     """
     Get status of Priority 2 Orchestration Controller.
@@ -2511,7 +2542,7 @@ async def get_orchestration_controller_status():
         return {"status": "error", "error": str(e)}
 
 
-@app.get("/api/orchestration-controller/active")
+@payment_api.get("/api/orchestration-controller/active")
 async def get_active_orchestrations():
     """
     Get all active orchestration executions.
@@ -2550,7 +2581,7 @@ async def get_active_orchestrations():
         return {"status": "error", "error": str(e)}
 
 
-@app.post("/api/orchestration-controller/kill/{execution_id}")
+@payment_api.post("/api/orchestration-controller/kill/{execution_id}")
 async def trigger_kill_switch(execution_id: str, reason: str = "Manual kill triggered"):
     """
     Manually trigger the kill switch for an orchestration.
@@ -2582,7 +2613,7 @@ async def trigger_kill_switch(execution_id: str, reason: str = "Manual kill trig
         return {"status": "error", "error": str(e)}
 
 
-@app.get("/api/priority2-features")
+@payment_api.get("/api/priority2-features")
 async def get_priority2_features_status():
     """
     Get status of all Priority 2 features.
@@ -2643,7 +2674,7 @@ async def get_priority2_features_status():
 # Phase 3: Human-in-the-Loop (HITL) API Endpoints
 # =============================================================================
 
-@app.get("/api/hitl/pending")
+@payment_api.get("/api/hitl/pending")
 async def get_pending_approvals():
     """
     Get all pending HITL approval requests.
@@ -2700,7 +2731,7 @@ async def get_pending_approvals():
         return {"status": "error", "error": str(e), "pending": []}
 
 
-@app.post("/api/hitl/decision/{request_id}")
+@payment_api.post("/api/hitl/decision/{request_id}")
 async def submit_hitl_decision(
     request_id: str,
     request: Request
@@ -2773,7 +2804,7 @@ async def submit_hitl_decision(
         return {"status": "error", "error": str(e)}
 
 
-@app.get("/api/hitl/config")
+@payment_api.get("/api/hitl/config")
 async def get_hitl_config():
     """
     Get HITL configuration from the schema.
@@ -2822,7 +2853,7 @@ async def get_hitl_config():
 # HITL Workflow Checkpoint & Resume Endpoints (Webhook-based)
 # =============================================================================
 
-@app.get("/api/hitl/checkpoints")
+@payment_api.get("/api/hitl/checkpoints")
 async def list_workflow_checkpoints():
     """
     List all pending workflow checkpoints (HITL approvals).
@@ -2866,7 +2897,7 @@ async def list_workflow_checkpoints():
         return {"status": "error", "error": str(e), "checkpoints": []}
 
 
-@app.get("/api/hitl/checkpoints/{checkpoint_id}")
+@payment_api.get("/api/hitl/checkpoints/{checkpoint_id}")
 async def get_checkpoint(checkpoint_id: str):
     """
     Get details of a specific workflow checkpoint.
@@ -2890,7 +2921,7 @@ async def get_checkpoint(checkpoint_id: str):
         return {"status": "error", "error": str(e)}
 
 
-@app.post("/api/hitl/approve/{checkpoint_id}")
+@payment_api.post("/api/hitl/approve/{checkpoint_id}")
 async def approve_workflow(checkpoint_id: str, request: Request):
     """
     Approve a pending workflow checkpoint.
@@ -2955,7 +2986,7 @@ async def approve_workflow(checkpoint_id: str, request: Request):
         return {"status": "error", "error": str(e)}
 
 
-@app.post("/api/hitl/reject/{checkpoint_id}")
+@payment_api.post("/api/hitl/reject/{checkpoint_id}")
 async def reject_workflow(checkpoint_id: str, request: Request):
     """
     Reject a pending workflow checkpoint.
@@ -2978,7 +3009,7 @@ async def reject_workflow(checkpoint_id: str, request: Request):
         return {"status": "error", "error": str(e)}
 
 
-@app.get("/api/hitl/state-store")
+@payment_api.get("/api/hitl/state-store")
 async def get_state_store_info():
     """
     Get information about the state store configuration.
@@ -3072,7 +3103,7 @@ def _get_module_orchestration_config():
     return {}
 
 
-@app.get("/api/modules")
+@payment_api.get("/api/modules")
 async def list_modules(
     wave: Optional[str] = None,
     status: Optional[str] = None,
@@ -3123,7 +3154,7 @@ async def list_modules(
     }
 
 
-@app.get("/api/modules/waves")
+@payment_api.get("/api/modules/waves")
 async def get_wave_plan():
     _load_modules_from_schema()
     wave_config = _get_wave_config()
@@ -3154,7 +3185,7 @@ async def get_wave_plan():
     }
 
 
-@app.get("/api/modules/{module_id}")
+@payment_api.get("/api/modules/{module_id}")
 async def get_module(module_id: str):
     _load_modules_from_schema()
     mod = _modules_store.get(module_id)
@@ -3171,7 +3202,7 @@ async def get_module(module_id: str):
     }
 
 
-@app.post("/api/modules")
+@payment_api.post("/api/modules")
 async def register_module(request: Request):
     _load_modules_from_schema()
     body = await request.json()
@@ -3205,7 +3236,7 @@ async def register_module(request: Request):
     return {"status": "success", "module": mod, "timestamp": datetime.utcnow().isoformat()}
 
 
-@app.put("/api/modules/{module_id}")
+@payment_api.put("/api/modules/{module_id}")
 async def update_module(module_id: str, request: Request):
     _load_modules_from_schema()
     if module_id not in _modules_store:
@@ -3216,7 +3247,7 @@ async def update_module(module_id: str, request: Request):
     return {"status": "success", "module": _modules_store[module_id], "timestamp": datetime.utcnow().isoformat()}
 
 
-@app.put("/api/modules/{module_id}/status")
+@payment_api.put("/api/modules/{module_id}/status")
 async def update_module_status(module_id: str, request: Request):
     _load_modules_from_schema()
     if module_id not in _modules_store:
@@ -3241,7 +3272,7 @@ async def update_module_status(module_id: str, request: Request):
     return {"status": "success", "module": _modules_store[module_id], "timestamp": datetime.utcnow().isoformat()}
 
 
-@app.put("/api/modules/{module_id}/wave")
+@payment_api.put("/api/modules/{module_id}/wave")
 async def assign_module_wave(module_id: str, request: Request):
     _load_modules_from_schema()
     if module_id not in _modules_store:
@@ -3256,7 +3287,7 @@ async def assign_module_wave(module_id: str, request: Request):
     return {"status": "success", "module": _modules_store[module_id], "timestamp": datetime.utcnow().isoformat()}
 
 
-@app.post("/api/modules/bulk")
+@payment_api.post("/api/modules/bulk")
 async def register_modules_bulk(request: Request):
     _load_modules_from_schema()
     body = await request.json()
@@ -3297,7 +3328,7 @@ async def register_modules_bulk(request: Request):
 #   GET  /api/azure-logs/status  – returns handler status, buffer, env vars
 #   POST /api/azure-logs/test    – writes a test log entry, flushes to Azure
 # -----------------------------------------------------------------------------
-@app.get("/api/azure-logs/status")
+@payment_api.get("/api/azure-logs/status")
 async def get_azure_logs_status():
     """
     Get Azure File Share logging handler status for debugging.
@@ -3361,7 +3392,7 @@ async def get_azure_logs_status():
                               else v for k, v in env_vars.items()}
             }
 
-@app.post("/api/azure-logs/test")
+@payment_api.post("/api/azure-logs/test")
 async def test_azure_logs():
     """
     Test Azure File Share logging by writing a test log entry.
@@ -3410,7 +3441,7 @@ async def test_azure_logs():
             "handler_status": azure_handler.get_status() if azure_handler else None
         }
 
-@app.post("/prompt",
+@payment_api.post("/prompt",
     response_model=PromptResponse,
     tags=["Natural Language Interface"],
     summary="Convert natural language to orchestration",
@@ -3813,7 +3844,7 @@ async def _call_sub_agent(url: str, method: str, params: Dict[str, Any], context
         return {}
 
 
-@app.post("/api/chat",
+@payment_api.post("/api/chat",
     response_model=ChatResponse,
     tags=["Chat Interface"],
     summary="Schema-driven chat endpoint - all behavior from PHTN-SCHEMA.json"
@@ -4348,7 +4379,7 @@ def _schema_handle_help(session_id: str, chat_cfg) -> ChatResponse:
 
 
 
-@app.post("/rpc")
+@payment_api.post("/rpc")
 async def rpc(req: RPCRequest):
     from datetime import datetime
 
@@ -4604,6 +4635,45 @@ async def rpc(req: RPCRequest):
 
 
 # =============================================================================
+# Gateway: serve the super-agent app under SUB_PATH (default /sub-travel-payment)
+# =============================================================================
+app = FastAPI(
+    title="PHTN.AI Super-Agent Framework",
+    description=f"Gateway — open docs at {SUB_PATH}/docs. RPC and APIs under {SUB_PATH}.",
+    version="1.0.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+
+
+@app.get("/health", include_in_schema=False)
+async def root_health():
+    """Load balancers often probe GET /health at site root."""
+    return {
+        "status": "healthy",
+        "agent": "payment_agent",
+        "pci_compliant": True,
+        "api_base": SUB_PATH,
+        "@timestamp": datetime.utcnow().isoformat(),
+    }
+
+
+@app.get("/", include_in_schema=False)
+async def gateway_root():
+    return RedirectResponse(url=f"{SUB_PATH}/docs", status_code=307)
+
+
+@app.get(SUB_PATH, include_in_schema=False)
+@app.get(f"{SUB_PATH}/", include_in_schema=False)
+async def gateway_subpath_to_docs():
+    return RedirectResponse(url=f"{SUB_PATH}/docs", status_code=307)
+
+
+app.mount(SUB_PATH, payment_api)
+
+
+# =============================================================================
 # Run the application directly
 # =============================================================================
 # This allows running the app with: python app.py
@@ -4619,8 +4689,9 @@ if __name__ == "__main__":
     print("=" * 60)
     print("🚀 Starting PHTN.AI Super-Agent Framework")
     print(f"📍 Server will be available at: http://{host}:{port}")
-    print(f"🔗 API Documentation: http://{host}:{port}/docs")
-    print(f"💚 Health Check: http://{host}:{port}/health/ready")
+    print(f"🔗 API Documentation: http://{host}:{port}{SUB_PATH}/docs")
+    print(f"💚 Health (root probe): http://{host}:{port}/health")
+    print(f"💚 Health (readiness): http://{host}:{port}{SUB_PATH}/health/ready")
     print("=" * 60)
     print()
     
