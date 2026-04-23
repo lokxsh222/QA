@@ -174,19 +174,22 @@ function ResultsSection({
                         ? <span className="success-text">Tests finished</span>
                         : 'Test run result'}
               </h3>
-              {modalSource === 'generate' && generateStatus?.type === 'loading' && (
-                <GenerationAnimation
-                  steps={generateStatus?.orchestrationSteps}
-                  progressNote={generateStatus?.progressNote}
-                />
+              {modalSource === 'generate' && generateStatus?.type === 'loading' ? (
+                <div className="modal-generate-loading">
+                  <p className="modal-message">
+                    {generateStatus?.message || 'Generation in progress...'}
+                  </p>
+                  <GenerationAnimation steps={generateStatus?.orchestrationSteps} />
+                </div>
+              ) : (
+                <p className="modal-message">
+                  {modalSource === 'generate'
+                    ? generateStatus?.message || 'Generation in progress...'
+                    : modalSource === 'upload'
+                      ? uploadStatus?.message || 'Upload in progress...'
+                      : runStatus?.message || 'Test run completed.'}
+                </p>
               )}
-              <p className="modal-message">
-                {modalSource === 'generate'
-                  ? generateStatus?.message || 'Generation in progress...'
-                  : modalSource === 'upload'
-                    ? uploadStatus?.message || 'Upload in progress...'
-                    : runStatus?.message || 'Test run completed.'}
-              </p>
               <div className="modal-buttons">
                 {(modalSource === 'generate'
                   ? generateStatus?.type === 'loading'

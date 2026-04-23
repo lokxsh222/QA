@@ -118,15 +118,18 @@ function GeneratePanel({
                     ? <span className="success-text">Generation complete</span>
                     : 'Generation failed'}
               </h3>
-              {generateStatus?.type === 'loading' && (
-                <GenerationAnimation
-                  steps={generateStatus?.orchestrationSteps}
-                  progressNote={generateStatus?.progressNote}
-                />
+              {generateStatus?.type === 'loading' ? (
+                <div className="modal-generate-loading">
+                  <p className="modal-message">
+                    {generateStatus?.message || 'Generation in progress...'}
+                  </p>
+                  <GenerationAnimation steps={generateStatus?.orchestrationSteps} />
+                </div>
+              ) : (
+                <p className="modal-message">
+                  {generateStatus?.message || 'Generation in progress...'}
+                </p>
               )}
-              <p className="modal-message">
-                {generateStatus?.message || 'Generation in progress...'}
-              </p>
               <div className="modal-buttons">
                 {generateStatus?.type === 'loading' && (
                   <button className="modal-btn cancel" onClick={handleModalCancel}>Cancel</button>

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { apiUrl } from '../apiBase';
 import '../styles/FeaturesHierarchy.css';
 import buildReportPdf from '../utils/buildReportPdf';
-import { getBehaveFeatureList, buildScenarioStatusMapFromReport } from '../utils/behaveReport';
+import { getBehaveFeatureList, buildScenarioStatusMapFromReport, behaveScenarioReportKey } from '../utils/behaveReport';
 import extractEndpointsFromFeatures from '../utils/extractEndpointsFromFeatures';
 import formatDocstringForDisplay from '../utils/formatDocstring';
 
@@ -203,7 +203,7 @@ function FeaturesHierarchy({
                                       <div key={`${feature.name}-${idx}`}>
                                         <div className="scenario-title" style={{ marginBottom: 12 }}>{feature.name}</div>
                                         {feature.scenarios.map((scenario, sidx) => {
-                                          const report = scenarioStatus[scenario.name];
+                                          const report = scenarioStatus[behaveScenarioReportKey(featureFile.fileName, scenario.name)];
                                           const statusClass = report?.status === 'passed'
                                             ? 'passed'
                                             : report?.status === 'failed'

@@ -19,10 +19,7 @@ import {
   aggregateScenarioStats,
   mergeTestExecutionIntoHierarchy,
 } from './utils/behaveReport';
-import {
-  buildPipelineStepsForUi,
-  ORCHESTRATION_PROGRESS_DISCLAIMER,
-} from './utils/orchestrationProgress';
+import { buildPipelineStepsForUi } from './utils/orchestrationProgress';
 
 // Helper to call the /api/xray/upload endpoint
 async function uploadXrayReport({ issueId, issueIds, sessionId }) {
@@ -172,6 +169,8 @@ function App() {
   const bulkPollIntervalRef = useRef(null);
   const orchestrationEventSourceRef = useRef(null);
   const orchestrationUiThrottleRef = useRef(0);
+  /** True after Promise.all until finally; used so the last pipeline step keeps spinning when global SSE shows all agents done while other stories still orchestrate. */
+  const parallelBatchAwaitingAllRef = useRef(false);
 
   const closeOrchestrationStream = () => {
     const es = orchestrationEventSourceRef.current;
@@ -414,7 +413,11 @@ function App() {
           const now = Date.now();
           if (now - orchestrationUiThrottleRef.current < 90) return;
           orchestrationUiThrottleRef.current = now;
-          const steps = buildPipelineStepsForUi(payload);
+          const holdLast =
+            parallelBatchAwaitingAllRef.current;
+          const steps = buildPipelineStepsForUi(payload, {
+            holdLastStepForParallelBatch: holdLast,
+          });
           setGenerateStatus((prev) => {
             if (!prev || prev.type !== 'loading') return prev;
             return { ...prev, orchestrationSteps: steps };
@@ -477,12 +480,15 @@ function App() {
     setFeatures([]);
     setBulkHierarchy([]);
     setStats({ features: '-', scenarios: '-', steps: '-' });
-    const initialSteps = buildPipelineStepsForUi({ agent_statuses: {}, orchestration_active: false });
+    parallelBatchAwaitingAllRef.current = items.length > 1;
+    const initialSteps = buildPipelineStepsForUi(
+      { agent_statuses: {}, orchestration_active: false },
+      { holdLastStepForParallelBatch: parallelBatchAwaitingAllRef.current }
+    );
     setGenerateStatus({
       message: `Generating ${items.length} stor${items.length === 1 ? 'y' : 'ies'} in parallel…`,
       type: 'loading',
       orchestrationSteps: initialSteps,
-      progressNote: ORCHESTRATION_PROGRESS_DISCLAIMER,
     });
     openOrchestrationStatusStream();
 
@@ -568,11 +574,11 @@ function App() {
           if (!generateCancelledRef.current) {
             setGenerateStatus({ message: 'Generation cancelled.', type: 'error' });
           }
-          closeOrchestrationStream();
           return;
         }
         throw e;
       }
+      parallelBatchAwaitingAllRef.current = false;
       if (generateCancelledRef.current) return;
       const epicMap = new Map();
       const flatAll = [];
@@ -609,6 +615,7 @@ function App() {
         setGenerateStatus({ message: error.message || 'Generation failed.', type: 'error' });
       }
     } finally {
+      parallelBatchAwaitingAllRef.current = false;
       closeOrchestrationStream();
     }
   };

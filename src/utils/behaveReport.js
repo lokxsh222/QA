@@ -42,6 +42,14 @@ function fileBasenameFromBehaveLocation(location) {
 }
 
 /**
+ * Key for joining Behave JSON to parsed Gherkin: basename must match
+ * `story.features[].fileName` and Behave `feature.location` (same as mergeTestExecutionIntoHierarchy).
+ */
+export function behaveScenarioReportKey(fileBasename, scenarioName) {
+  return `${String(fileBasename || '')}\u0000${String(scenarioName || '')}`;
+}
+
+/**
  * For each feature file in a Behave feature object, count scenario pass/fail.
  */
 function perFileScenarioStats(feature) {
@@ -119,16 +127,18 @@ export function mergeTestExecutionIntoHierarchy(bulkHierarchy, featureList) {
 }
 
 /**
- * For FeaturePreview: scenario name → status; excludes background elements.
+ * For FeaturePreview / hierarchy: (feature basename, scenario name) → status; excludes background elements.
  */
 export function buildScenarioStatusMapFromReport(featureList) {
   const map = {};
   for (const feature of featureList) {
+    const basename = fileBasenameFromBehaveLocation(feature.location);
+    if (!basename) continue;
     for (const el of feature.elements || []) {
       if (!isScenarioElement(el)) continue;
       const name = el.name;
       if (!name) continue;
-      map[name] = {
+      map[behaveScenarioReportKey(basename, name)] = {
         status: (el.status || 'unknown').toLowerCase(),
         steps: el.steps || [],
       };

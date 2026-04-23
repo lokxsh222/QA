@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import ModalPortal from './ModalPortal';
 import extractEndpointsFromFeatures from '../utils/extractEndpointsFromFeatures';
 import formatDocstringForDisplay from '../utils/formatDocstring';
-import { getBehaveFeatureList, buildScenarioStatusMapFromReport } from '../utils/behaveReport';
+import { getBehaveFeatureList, buildScenarioStatusMapFromReport, behaveScenarioReportKey } from '../utils/behaveReport';
 import '../styles/ResultsSection.css';
 import '../styles/FeaturesHierarchy.css';
 
@@ -26,12 +26,15 @@ export default function FeaturePreview({ story, onClose, reportData = null }) {
   const displayStatus = useMemo(() => {
     if (!featureList || featureList.length === 0) return 'pending';
     const feats = story?.features || [];
-    const allScenarioNames = feats.flatMap((f) =>
-      (f.parsedFeatures || []).flatMap((pf) => (pf.scenarios || []).map((sc) => sc.name))
-    );
-    if (allScenarioNames.length === 0) return 'pending';
-    const hasFailed = allScenarioNames.some((name) => scenarioStatus[name]?.status === 'failed');
-    const allPassed = allScenarioNames.every((name) => scenarioStatus[name]?.status === 'passed');
+    const scenarioKeys = feats.flatMap((f) => {
+      const fn = f.fileName || '';
+      return (f.parsedFeatures || []).flatMap((pf) =>
+        (pf.scenarios || []).map((sc) => behaveScenarioReportKey(fn, sc.name))
+      );
+    });
+    if (scenarioKeys.length === 0) return 'pending';
+    const hasFailed = scenarioKeys.some((key) => scenarioStatus[key]?.status === 'failed');
+    const allPassed = scenarioKeys.every((key) => scenarioStatus[key]?.status === 'passed');
     if (hasFailed) return 'failed';
     if (allPassed) return 'completed';
     return 'pending';
@@ -98,7 +101,7 @@ export default function FeaturePreview({ story, onClose, reportData = null }) {
 
           <div className="feature-tab-content" style={{ marginTop: 16 }}>
             {scenarios.map((sc, sidx) => {
-              const report = scenarioStatus[sc.name];
+              const report = scenarioStatus[behaveScenarioReportKey(selectedFeature.fileName, sc.name)];
               const statusClass = report?.status === 'passed' ? 'passed' : report?.status === 'failed' ? 'failed' : '';
               const stepResults = report?.steps || [];
               return (

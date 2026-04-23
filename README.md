@@ -14,7 +14,7 @@ npm run dev
 
 Open **http://127.0.0.1:3000/frontend/** (app is built with `base: '/frontend/'`). Vite proxies `/api` and `/health` to `http://127.0.0.1:8080` unless you set `BACKEND_PORT` or `VITE_PROXY_TARGET`.
 
-Or use `Scripts/start-qa-stack.sh`, which starts the BFF, superagent (optional), and this app.
+Or use [`Scripts/start-qa-stack.sh`](../Scripts/start-qa-stack.sh) from the repo root: it starts the BFF, the three QA subagents on **8001–8003**, superagent (**5001**), this Vite app, then runs **HTTP health checks** on each before printing “safe to test.” Use `SKIP_SUPERAGENT=1` if you only need the BFF/UI.
 
 ## Production build
 

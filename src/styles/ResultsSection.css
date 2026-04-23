@@ -384,6 +384,18 @@
   line-height: 1.7;
 }
 
+/* Generate-tests loading: title → status → stepper; gap controlled here */
+.modal-generate-loading {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(16px, 2.5vw, 22px);
+  margin-bottom: clamp(8px, 1.5vw, 14px);
+}
+
+.modal-generate-loading .modal-message {
+  margin: 0;
+}
+
 .modal-buttons {
   display: flex;
   justify-content: flex-end;
