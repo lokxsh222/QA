@@ -1,11 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import JiraIssueDetail from './JiraIssueDetail';
-import { apiUrl } from '../apiBase';
+import { apiUrl, bffAbsoluteUrl } from '../apiBase';
 import '../styles/InputSection.css';
 
 function InputSection({
+  accessToken,
+  setAccessToken,
   fileContent,
   setFileContent,
   uploadStatus,
@@ -251,13 +253,35 @@ function InputSection({
     setStoryTestUrls(prev => ({ ...prev, [storyKey]: url }));
   };
 
-  // Fetch Jira projects on mount
+  const redirectJiraLogin = () => {
+    window.location.href = bffAbsoluteUrl('/api/qa/jira/login');
+  };
+
+  const jiraFetch = useCallback(
+    async (path, init = {}) => {
+      const headers = { ...(init.headers || {}), ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) };
+      const resp = await fetch(apiUrl(path), { ...init, headers });
+      if (resp.status === 401) {
+        try {
+          window.localStorage.removeItem('jira_access_token');
+        } catch (_) {
+          /* ignore */
+        }
+        setAccessToken(null);
+        throw new Error('Jira login required — use Sign in to Jira below.');
+      }
+      return resp;
+    },
+    [accessToken, setAccessToken]
+  );
+
+  // Fetch Jira projects on mount (and when OAuth token appears)
   useEffect(() => {
     const fetchProjects = async () => {
       setProjectsLoading(true);
       setProjectsError(null);
       try {
-        const resp = await fetch(apiUrl('/api/jira/projects'));
+        const resp = await jiraFetch('/api/jira/projects');
         if (!resp.ok) throw new Error(`Failed to fetch projects (${resp.status})`);
         const data = await resp.json();
         setJiraProjects(data.projects || []);
@@ -269,7 +293,7 @@ function InputSection({
       }
     };
     fetchProjects();
-  }, []);
+  }, [accessToken, jiraFetch]);
 
   // Fetch Jira epics when project changes
   useEffect(() => {
@@ -283,7 +307,7 @@ function InputSection({
       setEpicsError(null);
       setJiraEpic([]);
       try {
-        const resp = await fetch(apiUrl(`/api/jira/projects/${encodeURIComponent(jiraProject)}/epics`));
+        const resp = await jiraFetch(`/api/jira/projects/${encodeURIComponent(jiraProject)}/epics`);
         if (!resp.ok) throw new Error(`Failed to fetch epics (${resp.status})`);
         const data = await resp.json();
         setJiraEpics(data.epics || []);
@@ -295,8 +319,7 @@ function InputSection({
       }
     };
     fetchEpics();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jiraProject]);
+  }, [jiraProject, accessToken, jiraFetch]);
 
   // Fetch Jira statuses when project changes
   useEffect(() => {
@@ -309,7 +332,7 @@ function InputSection({
       setStatusesLoading(true);
       setSelectedStatus('');
       try {
-        const resp = await fetch(apiUrl(`/api/jira/projects/${encodeURIComponent(jiraProject)}/statuses`));
+        const resp = await jiraFetch(`/api/jira/projects/${encodeURIComponent(jiraProject)}/statuses`);
         if (!resp.ok) throw new Error(`Failed to fetch statuses (${resp.status})`);
         const data = await resp.json();
         setAvailableStatuses(data.statuses || []);
@@ -321,7 +344,7 @@ function InputSection({
       }
     };
     fetchStatuses();
-  }, [jiraProject]);
+  }, [jiraProject, accessToken, jiraFetch]);
 
   // Fetch Jira stories when epics or status change
   useEffect(() => {
@@ -339,7 +362,7 @@ function InputSection({
         if (selectedStatus) {
           payload.status = selectedStatus;
         }
-        const resp = await fetch(apiUrl('/api/jira/stories'), {
+        const resp = await jiraFetch('/api/jira/stories', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -355,8 +378,7 @@ function InputSection({
       }
     };
     fetchStories();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jiraEpic, selectedStatus]);
+  }, [jiraEpic, selectedStatus, accessToken, jiraFetch]);
 
   // When a text file is loaded, synthesise the issue object immediately
   useEffect(() => {
@@ -388,7 +410,7 @@ function InputSection({
     setJiraFetchError(null);
     setJiraIssue(null);
     try {
-      const resp = await fetch(apiUrl(`/api/jira/issue/${jiraIssueKey}`));
+      const resp = await jiraFetch(`/api/jira/issue/${jiraIssueKey}`);
       if (!resp.ok) throw new Error(`Failed to fetch issue (${resp.status})`);
       const data = await resp.json();
       setJiraIssue(data);
@@ -400,7 +422,7 @@ function InputSection({
       try {
         setJiraTCLoading(true);
         setJiraTCError(null);
-        const tcResp = await fetch(apiUrl(`/api/jira/issue/${jiraIssueKey}/test_cases`));
+        const tcResp = await jiraFetch(`/api/jira/issue/${jiraIssueKey}/test_cases`);
         if (tcResp.ok) {
           const tcData = await tcResp.json();
           setJiraTestCases(tcData.test_cases || []);
@@ -1031,6 +1053,30 @@ function InputSection({
           >
             Upload Jira Text
           </motion.button>
+          {!accessToken ? (
+            <button
+              type="button"
+              className="endpoint-btn-row jira-oauth-link-btn"
+              onClick={redirectJiraLogin}
+            >
+              Sign in to Jira
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="endpoint-btn-row jira-oauth-link-btn"
+              onClick={() => {
+                setAccessToken(null);
+                try {
+                  localStorage.removeItem('jira_access_token');
+                } catch (_) {
+                  /* ignore */
+                }
+              }}
+            >
+              Disconnect Jira
+            </button>
+          )}
         </motion.div>
 
       </motion.div>

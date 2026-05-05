@@ -1488,6 +1488,28 @@
 /* Upload footer — pinned to bottom */
 .jira-upload-footer {
   flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.jira-oauth-link-btn {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 16px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid rgba(210, 166, 87, 0.45);
+  color: rgba(220, 200, 160, 0.95);
+}
+
+.jira-oauth-link-btn:hover {
+  border-color: rgba(210, 166, 87, 0.75);
+  color: #f0e6d2;
 }
 
 .upload-jira-text-btn {

@@ -732,6 +732,13 @@
   text-align: center;
   padding-top: 4px;
 }
+.test-cases-stats-hint-scoped {
+  margin-top: 6px;
+  max-width: 48rem;
+  margin-left: auto;
+  margin-right: auto;
+  line-height: 1.35;
+}
 @media (max-width: 900px) {
   .test-cases-stats-cards { grid-template-columns: repeat(2, 1fr); }
 }

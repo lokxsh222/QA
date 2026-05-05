@@ -31,6 +31,7 @@ function TestCasesSection({
   sessionId,
   storyId
   , showActions = true
+  , onEpicScopeChange
 }) {
   // Run Tests modal
   const [showRunModal, setShowRunModal] = useState(false);
@@ -263,7 +264,15 @@ function TestCasesSection({
       ) : (
         <>
           {/* Advanced hierarchical results view */}
-          <AdvancedResultsView stats={stats} bulkHierarchy={bulkHierarchy} reportData={reportData} onRunStory={(s)=>{ /* optional run handler */ setSelectedStory(s); }} />
+          <AdvancedResultsView
+            stats={stats}
+            bulkHierarchy={bulkHierarchy}
+            reportData={reportData}
+            onRunStory={(s) => {
+              /* optional run handler */ setSelectedStory(s);
+            }}
+            onEpicScopeChange={onEpicScopeChange}
+          />
 
           {selectedStory && (
             <FeaturePreview story={selectedStory} onClose={handleClosePreview} reportData={reportData} />

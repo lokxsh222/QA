@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import './styles/App.css';
 import './styles/Charts.css';
@@ -18,6 +18,7 @@ import {
   getBehaveFeatureList,
   aggregateScenarioStats,
   mergeTestExecutionIntoHierarchy,
+  filterBehaveFeaturesForEpic,
 } from './utils/behaveReport';
 import { buildPipelineStepsForUi } from './utils/orchestrationProgress';
 
@@ -39,10 +40,14 @@ async function uploadXrayReport({ issueId, issueIds, sessionId }) {
   return data;
 }
 
-async function uploadQaDataToDatabase(jiraIssueKey, sessionId) {
+async function uploadQaDataToDatabase(jiraIssueKey, sessionId, accessToken) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
   const resp = await fetch(apiUrl('/api/qa/upload'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ issue_key: jiraIssueKey, session_id: sessionId })
   });
   const data = await resp.json();
@@ -163,6 +168,65 @@ function parseGherkin(content) {
   return features;
 }
 
+function isDbTestCaseMaterializable(tc) {
+  const m = tc?.method != null && String(tc.method).trim();
+  const ep = tc?.endpoint != null && String(tc.endpoint).trim();
+  return Boolean(m && ep);
+}
+
+function countMaterializableDbTestCases(list) {
+  if (!Array.isArray(list)) return 0;
+  return list.filter(isDbTestCaseMaterializable).length;
+}
+
+/** Browser fetch network failures surface as this exact message. */
+function humanizeFetchError(message) {
+  const m = message || '';
+  if (m === 'Failed to fetch' || m === 'NetworkError when attempting to fetch resource.') {
+    return 'Could not reach the API server. Check that the QA backend is running and VITE_API_BASE / the dev proxy points at it.';
+  }
+  return m || 'Failed';
+}
+
+function mapOutputFilesToRunResult(item, files, extras = {}) {
+  const { qaReuseSummary = null } = extras;
+  const mappedFeatureFiles = [];
+  let scCount = 0;
+  let stCount = 0;
+  const flatStory = [];
+  const list = Array.isArray(files) ? files : [];
+  for (const fileEntry of list) {
+    const content = fileEntry?.content || '';
+    const fileName =
+      (fileEntry?.path && fileEntry.path.split('/').pop()) || 'feature.feature';
+    const parsed = parseGherkin(content);
+    parsed.forEach((fe) => {
+      const featureWithFile = { ...fe, fileName };
+      flatStory.push(featureWithFile);
+      scCount += fe.scenarios.length;
+      fe.scenarios.forEach((scenario) => {
+        stCount += scenario.steps.length;
+      });
+    });
+    mappedFeatureFiles.push({ fileName, content, parsedFeatures: parsed });
+  }
+  return {
+    item,
+    ok: true,
+    mappedStory: {
+      storyId: item.jira_story_id,
+      status: 'completed',
+      message: '',
+      features: mappedFeatureFiles,
+      test_count: scCount,
+    },
+    flat: flatStory,
+    scCount,
+    stCount,
+    qaReuseSummary,
+  };
+}
+
 function App() {
   const generateAbortControllerRef = useRef(null);
   const generateCancelledRef = useRef(false);
@@ -171,6 +235,24 @@ function App() {
   const orchestrationUiThrottleRef = useRef(0);
   /** True after Promise.all until finally; used so the last pipeline step keeps spinning when global SSE shows all agents done while other stories still orchestrate. */
   const parallelBatchAwaitingAllRef = useRef(false);
+
+  const [accessToken, setAccessToken] = useState(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const tokenFromUrl = params.get('token');
+    if (tokenFromUrl) {
+      window.localStorage.setItem('jira_access_token', tokenFromUrl);
+      return tokenFromUrl;
+    }
+    return window.localStorage.getItem('jira_access_token') || null;
+  });
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('token')) {
+      window.history.replaceState({}, document.title, window.location.pathname || '/');
+    }
+  }, []);
 
   const closeOrchestrationStream = () => {
     const es = orchestrationEventSourceRef.current;
@@ -187,7 +269,7 @@ function App() {
     const handleUploadDb = async () => {
       setUploadStatus({ message: 'Pushing test data to database...', type: 'loading' });
       try {
-        await uploadQaDataToDatabase(jiraIssueKey || null, sessionId);
+        await uploadQaDataToDatabase(jiraIssueKey || null, sessionId, accessToken);
         setUploadStatus({ message: 'Test data pushed to database successfully!', type: 'success' });
       } catch (e) {
         setUploadStatus({ message: e.message || 'Database upload failed.', type: 'error' });
@@ -228,7 +310,12 @@ function App() {
   const [reportData, setReportData] = useState(null);
   const [uploadStatus, setUploadStatus] = useState(null);
   const [generateStatus, setGenerateStatus] = useState(null);
+  const [dbReuseModal, setDbReuseModal] = useState(null);
+  /** After smart DB merge orchestration: scenarios reused from DB vs newly generated (from Gherkin counts when API provides them). */
+  const [reuseSummaryBanner, setReuseSummaryBanner] = useState(null);
   const [runStatus, setRunStatus] = useState(null);
+  /** Epic selected in Test Cases sidebar — used to scope Behave summary modal to same totals as dashboard cards. */
+  const [testCasesEpicScopeId, setTestCasesEpicScopeId] = useState(null);
   const [taskId] = useState(null);
   const [jiraIssueKey, setJiraIssueKey] = useState("");
   const [jiraDescription, setJiraDescription] = useState("");
@@ -431,42 +518,13 @@ function App() {
     }
   };
 
-  const handleGenerate = async () => {
-    if (!jiraStory || jiraStory.length === 0) {
-      setGenerateStatus({ message: 'Select at least one story before generating tests.', type: 'error' });
-      return;
-    }
-
-    const items = jiraStory.map((storyKey) => {
-      const storyData = (jiraStories || []).find((item) => item.key === storyKey) || {};
-      const resolvedTestingUrl = (storyTestUrls?.[storyKey] || testUrl || '').trim();
-      return {
-        jira_story_id: storyData.key || storyKey,
-        jira_internal_id: storyData.id || null,
-        key: storyData.key || storyKey,
-        id: storyData.id || null,
-        summary: storyData.summary || null,
-        description: storyData.description || null,
-        epic_id: storyData.epic_key || null,
-        status: storyData.status || null,
-        priority: storyData.priority || null,
-        labels: storyData.labels || [],
-        assignee: storyData.assignee || null,
-        reporter: storyData.reporter || null,
-        created: storyData.created || null,
-        updated: storyData.updated || null,
-        issue_type: storyData.issue_type || null,
-        acceptance_criteria: storyData.acceptance_criteria || null,
-        testing_url: resolvedTestingUrl,
-      };
-    });
-
-    const missingUrl = items.find((item) => !item.testing_url);
-    if (missingUrl) {
-      setGenerateStatus({ message: `Testing URL is required for story ${missingUrl.jira_story_id}.`, type: 'error' });
-      return;
-    }
-
+  const runGenerateCore = async (items, fromDbKeys, genOptions = {}) => {
+    const loadSavedOnly = genOptions.loadSavedOnly === true;
+    /** True when user chose "Use saved tests" in the DB reuse modal — retrieve-only UI unless smart merge runs the agent. */
+    const useSavedTestsUi = genOptions.useSavedTestsUi === true;
+    const smartDbMerge = genOptions.smartDbMerge === true;
+    const dbPreflight = Array.isArray(genOptions.dbPreflight) ? genOptions.dbPreflight : [];
+    const showRetrieveUi = (loadSavedOnly || useSavedTestsUi) && !smartDbMerge;
     generateAbortControllerRef.current = new AbortController();
     generateCancelledRef.current = false;
 
@@ -481,72 +539,64 @@ function App() {
     setBulkHierarchy([]);
     setStats({ features: '-', scenarios: '-', steps: '-' });
     parallelBatchAwaitingAllRef.current = items.length > 1;
-    const initialSteps = buildPipelineStepsForUi(
-      { agent_statuses: {}, orchestration_active: false },
-      { holdLastStepForParallelBatch: parallelBatchAwaitingAllRef.current }
-    );
-    setGenerateStatus({
-      message: `Generating ${items.length} stor${items.length === 1 ? 'y' : 'ies'} in parallel…`,
-      type: 'loading',
-      orchestrationSteps: initialSteps,
-    });
-    openOrchestrationStatusStream();
+    setReuseSummaryBanner(null);
+
+    if (showRetrieveUi) {
+      const nFromDb = fromDbKeys instanceof Set ? fromDbKeys.size : 0;
+      const nDbStories = useSavedTestsUi && !loadSavedOnly ? nFromDb : items.length;
+      const message = `Retrieving data from the DB for ${nDbStories} ${nDbStories === 1 ? 'story' : 'stories'}…`;
+      setGenerateStatus({
+        message,
+        type: 'loading',
+        loadFromDbOnly: true,
+        orchestrationSteps: null,
+      });
+    } else {
+      const initialSteps = buildPipelineStepsForUi(
+        { agent_statuses: {}, orchestration_active: false },
+        { holdLastStepForParallelBatch: parallelBatchAwaitingAllRef.current }
+      );
+      setGenerateStatus({
+        message: `Generating ${items.length} stor${items.length === 1 ? 'y' : 'ies'} in parallel…`,
+        type: 'loading',
+        orchestrationSteps: initialSteps,
+      });
+      openOrchestrationStatusStream();
+    }
 
     try {
       const signal = generateAbortControllerRef.current.signal;
       if (generateCancelledRef.current) return;
 
-      const runOne = async (item) => {
+      const runOrchestrateOnly = async (item, mergeOpts = null) => {
         const userText = buildUserTextFromItem(item);
+        const body = {
+          request_id: newId(),
+          task_id: newId(),
+          thread_id: sessionId,
+          session_id: sessionId,
+          story_id: String(item.jira_story_id),
+          api_base_url: item.testing_url,
+          user_text: userText,
+        };
+        if (mergeOpts && typeof mergeOpts === 'object') {
+          if (mergeOpts.issue_key) body.issue_key = mergeOpts.issue_key;
+          if (mergeOpts.qa_merge_saved_tests) body.qa_merge_saved_tests = true;
+          if (Array.isArray(mergeOpts.db_test_case_rows) && mergeOpts.db_test_case_rows.length) {
+            body.db_test_case_rows = mergeOpts.db_test_case_rows;
+          }
+        }
         try {
           const orch = await jsonRequest(apiUrl('/api/qa/orchestrate'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              request_id: newId(),
-              task_id: newId(),
-              thread_id: sessionId,
-              session_id: sessionId,
-              story_id: String(item.jira_story_id),
-              api_base_url: item.testing_url,
-              user_text: userText,
-            }),
+            body: JSON.stringify(body),
             signal,
           });
           const files = Array.isArray(orch?.output?.files) ? orch.output.files : [];
-          const mappedFeatureFiles = [];
-          let scCount = 0;
-          let stCount = 0;
-          const flatStory = [];
-          for (const fileEntry of files) {
-            const content = fileEntry?.content || '';
-            const fileName =
-              (fileEntry?.path && fileEntry.path.split('/').pop()) || 'feature.feature';
-            const parsed = parseGherkin(content);
-            parsed.forEach((fe) => {
-              const featureWithFile = { ...fe, fileName };
-              flatStory.push(featureWithFile);
-              scCount += fe.scenarios.length;
-              fe.scenarios.forEach((scenario) => {
-                stCount += scenario.steps.length;
-              });
-            });
-            mappedFeatureFiles.push({ fileName, content, parsedFeatures: parsed });
-          }
-          return {
-            item,
-            ok: true,
-            mappedStory: {
-              storyId: item.jira_story_id,
-              status: 'completed',
-              message: '',
-              features: mappedFeatureFiles,
-              test_count: scCount,
-            },
-            flat: flatStory,
-            scCount,
-            stCount,
-          };
+          const qaReuseSummary =
+            orch?.output?.qa_reuse_summary ?? orch?.context?.qa_reuse_summary ?? null;
+          return mapOutputFilesToRunResult(item, files, { qaReuseSummary });
         } catch (e) {
           if (e?.name === 'AbortError') throw e;
           return {
@@ -555,15 +605,52 @@ function App() {
             mappedStory: {
               storyId: item.jira_story_id,
               status: 'failed',
-              message: e.message || 'Failed',
+              message: humanizeFetchError(e.message),
               features: [],
               test_count: 0,
             },
             flat: [],
             scCount: 0,
             stCount: 0,
+            qaReuseSummary: null,
           };
         }
+      };
+
+      const runOne = async (item) => {
+        const key = String(item.jira_story_id);
+        if (smartDbMerge && fromDbKeys && fromDbKeys.has(key)) {
+          const p = dbPreflight.find((x) => x.key === key);
+          const rows = Array.isArray(p?.test_cases) ? p.test_cases : [];
+          return runOrchestrateOnly(item, {
+            issue_key: key,
+            qa_merge_saved_tests: true,
+            db_test_case_rows: rows.length ? rows : undefined,
+          });
+        }
+        if (fromDbKeys && fromDbKeys.has(key)) {
+          try {
+            const orch = await jsonRequest(apiUrl('/api/qa/materialize-tests-from-db'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                session_id: sessionId,
+                story_id: key,
+                issue_key: key,
+              }),
+              signal,
+            });
+            const files = Array.isArray(orch?.output?.files) ? orch.output.files : [];
+            if (files.length) {
+              return mapOutputFilesToRunResult(item, files, { qaReuseSummary: null });
+            }
+          } catch (e) {
+            if (e?.name === 'AbortError') throw e;
+          }
+          return runOrchestrateOnly(item, null);
+        }
+
+        return runOrchestrateOnly(item, null);
       };
 
       let results;
@@ -603,10 +690,35 @@ function App() {
       });
       const failed = results.filter((x) => !x.ok).length;
       if (failed > 0) {
+        const hints = results
+          .filter((x) => !x.ok)
+          .map((r) => `${r.item.jira_story_id}: ${r.mappedStory?.message || 'unknown error'}`);
+        const hintStr = hints.length ? ` ${hints.slice(0, 4).join(' · ')}` : '';
         setGenerateStatus({
-          message: `Finished: ${failed} of ${results.length} failed.`,
+          message: `Finished: ${failed} of ${results.length} failed.${hintStr}`,
           type: 'error',
         });
+      } else if (loadSavedOnly || useSavedTestsUi) {
+        closeOrchestrationStream();
+        const reuseAgg = results.reduce(
+          (a, r) => {
+            const s = r.qaReuseSummary;
+            const ru =
+              s && typeof s.reused_scenarios === 'number' ? s.reused_scenarios : s?.reused;
+            const ne = s && typeof s.new_scenarios === 'number' ? s.new_scenarios : s?.new;
+            if (typeof ru === 'number') a.reused += ru;
+            if (typeof ne === 'number') a.new += ne;
+            return a;
+          },
+          { reused: 0, new: 0 }
+        );
+        if (smartDbMerge && reuseAgg.reused + reuseAgg.new > 0) {
+          setReuseSummaryBanner(reuseAgg);
+        } else {
+          setReuseSummaryBanner(null);
+        }
+        setGenerateStatus(null);
+        setActiveSection('test-cases');
       } else {
         setGenerateStatus({ message: 'Generation complete!', type: 'success' });
       }
@@ -619,6 +731,110 @@ function App() {
       closeOrchestrationStream();
     }
   };
+
+  const handleGenerate = async () => {
+    if (!jiraStory || jiraStory.length === 0) {
+      setGenerateStatus({ message: 'Select at least one story before generating tests.', type: 'error' });
+      return;
+    }
+
+    const items = jiraStory.map((storyKey) => {
+      const storyData = (jiraStories || []).find((item) => item.key === storyKey) || {};
+      const resolvedTestingUrl = (storyTestUrls?.[storyKey] || testUrl || '').trim();
+      return {
+        jira_story_id: storyData.key || storyKey,
+        jira_internal_id: storyData.id || null,
+        key: storyData.key || storyKey,
+        id: storyData.id || null,
+        summary: storyData.summary || null,
+        description: storyData.description || null,
+        epic_id: storyData.epic_key || null,
+        status: storyData.status || null,
+        priority: storyData.priority || null,
+        labels: storyData.labels || [],
+        assignee: storyData.assignee || null,
+        reporter: storyData.reporter || null,
+        created: storyData.created || null,
+        updated: storyData.updated || null,
+        issue_type: storyData.issue_type || null,
+        acceptance_criteria: storyData.acceptance_criteria || null,
+        testing_url: resolvedTestingUrl,
+      };
+    });
+
+    const missingUrl = items.find((item) => !item.testing_url);
+    if (missingUrl) {
+      setGenerateStatus({ message: `Testing URL is required for story ${missingUrl.jira_story_id}.`, type: 'error' });
+      return;
+    }
+
+    const issueKeys = items.map((it) => String(it.jira_story_id));
+    const preflight = await Promise.all(
+      issueKeys.map(async (issueKey) => {
+        try {
+          const data = await jsonRequest(
+            apiUrl(`/api/jira/issue/${encodeURIComponent(issueKey)}/test_cases`)
+          );
+          const list = Array.isArray(data?.test_cases) ? data.test_cases : [];
+          const materializableCount = countMaterializableDbTestCases(list);
+          return {
+            key: issueKey,
+            test_cases: list,
+            count: list.length,
+            materializableCount,
+            fetchError: null,
+          };
+        } catch (e) {
+          return {
+            key: issueKey,
+            test_cases: [],
+            count: 0,
+            materializableCount: 0,
+            fetchError: e.message || 'Request failed',
+          };
+        }
+      })
+    );
+
+    const hasCached = preflight.some((p) => (p.materializableCount || 0) > 0);
+    if (hasCached) {
+      setDbReuseModal({ items, preflight });
+      return;
+    }
+
+    await runGenerateCore(items, null);
+  };
+
+  const handleDbReuseModalRegenerate = () => {
+    if (!dbReuseModal) return;
+    const { items } = dbReuseModal;
+    setDbReuseModal(null);
+    runGenerateCore(items, null);
+  };
+
+  const handleDbReuseModalUseSaved = () => {
+    if (!dbReuseModal) return;
+    const { items, preflight } = dbReuseModal;
+    setDbReuseModal(null);
+    const fromDbKeys = new Set(
+      preflight
+        .filter((p) => (p.materializableCount || 0) > 0 && !p.fetchError)
+        .map((p) => p.key)
+    );
+    const everyStoryUsesDb =
+      items.length > 0 && items.every((it) => fromDbKeys.has(String(it.jira_story_id)));
+    runGenerateCore(items, fromDbKeys, {
+      loadSavedOnly: everyStoryUsesDb,
+      useSavedTestsUi: true,
+      smartDbMerge: true,
+      dbPreflight: preflight,
+    });
+  };
+
+  const handleDbReuseModalClose = () => {
+    setDbReuseModal(null);
+  };
+
   // Save Details → Xray flow (header button triggers this modal)
   const [savePhase, setSavePhase] = useState(null);
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
@@ -677,8 +893,12 @@ function App() {
       bulkPollIntervalRef.current = null;
     }
     setGenerateStatus(null);
+    setDbReuseModal(null);
   };
 
+  const handleEpicScopeChange = useCallback((epicId) => {
+    setTestCasesEpicScopeId(epicId != null && epicId !== '' ? String(epicId) : null);
+  }, []);
   const handleRunTests = async () => {
     const storyIdsFromBulk = bulkHierarchy.flatMap((epic) =>
       (epic.stories || [])
@@ -738,7 +958,19 @@ function App() {
       } else if (reportLoadError) {
         setBulkHierarchy((prev) => mergeTestExecutionIntoHierarchy(prev, []));
       }
-      const st = aggregateScenarioStats(reportList);
+      let epicForSummary =
+        (testCasesEpicScopeId &&
+          bulkHierarchy.find(
+            (e) => String(e.epicId ?? e.epic_id ?? e.epic_key ?? e.key ?? '') === String(testCasesEpicScopeId)
+          )) ||
+        null;
+      if (!epicForSummary && Array.isArray(bulkHierarchy) && bulkHierarchy.length > 0) {
+        epicForSummary = bulkHierarchy[0];
+      }
+      const summaryReportList = filterBehaveFeaturesForEpic(reportList, epicForSummary);
+      const st = aggregateScenarioStats(
+        summaryReportList.length > 0 ? summaryReportList : reportList
+      );
       const runOk = returncode === 0;
       const summaryParts = [
         st.total > 0
@@ -921,6 +1153,8 @@ function App() {
               className="section-animate-wrapper"
             >
               <InputSection
+                accessToken={accessToken}
+                setAccessToken={setAccessToken}
                 fileContent={fileContent}
                 setFileContent={setFileContent}
                 uploadStatus={uploadStatus}
@@ -958,6 +1192,58 @@ function App() {
                 handleCancelGenerate={handleCancelGenerate}
                 onGenerationComplete={() => setActiveSection('test-cases')}
               />
+              {dbReuseModal && (
+                <ModalPortal>
+                  <div className="modal-overlay" role="dialog" aria-modal="true">
+                    <div className="modal db-reuse-modal">
+                      <h3>Saved tests in database</h3>
+                      <p className="modal-message">
+                        Saved tests can be reused from the database. &quot;Use saved tests&quot; checks coverage with
+                        the LLM, reuses matching intents, and generates only what is missing. Stories without
+                        restorable rows still run the full agent.
+                      </p>
+                      <ul className="db-reuse-story-list">
+                        {dbReuseModal.items.map((it) => {
+                          const p = dbReuseModal.preflight.find(
+                            (x) => x.key === String(it.jira_story_id)
+                          );
+                          return (
+                            <li key={it.jira_story_id}>
+                              <div className="db-reuse-story-line">
+                                <strong>{it.jira_story_id}</strong>
+                                {p?.fetchError ? (
+                                  <span className="db-reuse-meta"> — could not check DB ({p.fetchError})</span>
+                                ) : (
+                                  <span className="db-reuse-meta">
+                                    {' '}
+                                    — {p?.materializableCount || 0} restorable from DB
+                                    {(p?.count || 0) > (p?.materializableCount || 0)
+                                      ? ` (${p.count} total in DB; some lack method/endpoint and will regenerate if needed)`
+                                      : p?.count
+                                        ? ` (${p.count} saved)`
+                                        : ''}
+                                  </span>
+                                )}
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <div className="modal-buttons db-reuse-modal-actions">
+                        <button type="button" className="modal-btn cancel" onClick={handleDbReuseModalClose}>
+                          Cancel
+                        </button>
+                        <button type="button" className="modal-btn cancel" onClick={handleDbReuseModalUseSaved}>
+                          Use saved tests
+                        </button>
+                        <button type="button" className="modal-btn ok gold-btn" onClick={handleDbReuseModalRegenerate}>
+                          Regenerate
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </ModalPortal>
+              )}
             </motion.div>
           )}
 
@@ -986,8 +1272,8 @@ function App() {
                     ) : (
                       dashboardExecutions.map((execution) => {
                         const labelParts = [execution.execution_uid];
-                        if (execution.jira_test_execution_key) {
-                          labelParts.push(execution.jira_test_execution_key);
+                        if (execution.jira_issue_key) {
+                          labelParts.push(execution.jira_issue_key);
                         }
                         return (
                           <option key={execution.execution_uid} value={execution.execution_uid}>
@@ -1141,6 +1427,24 @@ function App() {
                 </div>
               </div>
 
+              {reuseSummaryBanner && reuseSummaryBanner.reused + reuseSummaryBanner.new > 0 && (
+                <div className="reuse-summary-banner" role="status">
+                  <span>
+                    Scenarios reused from DB: <strong>{reuseSummaryBanner.reused.toLocaleString()}</strong>
+                    {' · '}
+                    Newly generated scenarios: <strong>{reuseSummaryBanner.new.toLocaleString()}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    className="reuse-summary-banner-dismiss"
+                    onClick={() => setReuseSummaryBanner(null)}
+                    aria-label="Dismiss reuse summary"
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+
               {isSaveModalOpen && (
                 <ModalPortal>
                   <div className="modal-overlay" role="dialog" aria-modal="true">
@@ -1231,6 +1535,7 @@ function App() {
                 sessionId={sessionId}
                 storyId={storyId}
                 showActions={false}
+                onEpicScopeChange={handleEpicScopeChange}
               />
             </motion.div>
           )}
