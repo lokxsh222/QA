@@ -22,11 +22,15 @@ import {
 } from './utils/behaveReport';
 import { buildPipelineStepsForUi } from './utils/orchestrationProgress';
 
-// Helper to call the /api/xray/upload endpoint
-async function uploadXrayReport({ issueId, issueIds, sessionId }) {
+// Helper to call the /api/xray/upload endpoint (Bearer uses same Jira OAuth as browse / save)
+async function uploadXrayReport({ issueId, issueIds, sessionId, accessToken }) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
   const resp = await fetch(apiUrl('/api/xray/upload'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       issue_id: issueId,
       issue_ids: issueIds,
@@ -40,15 +44,39 @@ async function uploadXrayReport({ issueId, issueIds, sessionId }) {
   return data;
 }
 
-async function uploadQaDataToDatabase(jiraIssueKey, sessionId, accessToken) {
+/** Stories that finished generation and have Behave results linked (see mergeTestExecutionIntoHierarchy). */
+function storyKeysEligibleForDbSave(bulkHierarchy) {
+  const keys = (bulkHierarchy || []).flatMap((epic) =>
+    (epic.stories || [])
+      .filter(
+        (s) =>
+          s &&
+          s.status === 'completed' &&
+          s.storyId &&
+          s.testExecution &&
+          Number(s.testExecution.total) > 0
+      )
+      .map((s) => String(s.storyId).trim())
+      .filter(Boolean)
+  );
+  return Array.from(new Set(keys));
+}
+
+async function uploadQaDataToDatabase(jiraIssueKey, sessionId, accessToken, issueKeys = null) {
   const headers = { 'Content-Type': 'application/json' };
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
+  const body = { session_id: sessionId };
+  if (issueKeys && issueKeys.length > 0) {
+    body.issue_keys = issueKeys;
+  } else if (jiraIssueKey) {
+    body.issue_key = jiraIssueKey;
+  }
   const resp = await fetch(apiUrl('/api/qa/upload'), {
     method: 'POST',
     headers,
-    body: JSON.stringify({ issue_key: jiraIssueKey, session_id: sessionId })
+    body: JSON.stringify(body)
   });
   const data = await resp.json();
   if (!resp.ok) {
@@ -267,34 +295,42 @@ function App() {
   };
 
     const handleUploadDb = async () => {
+      const testedStoryKeys = storyKeysEligibleForDbSave(bulkHierarchy);
+      if (testedStoryKeys.length === 0) {
+        setUploadStatus({
+          message:
+            'No stories with test run results to save. After generation, run tests; only stories with a Behave report are saved to the database.',
+          type: 'error',
+        });
+        return;
+      }
       setUploadStatus({ message: 'Pushing test data to database...', type: 'loading' });
       try {
-        await uploadQaDataToDatabase(jiraIssueKey || null, sessionId, accessToken);
+        await uploadQaDataToDatabase(null, sessionId, accessToken, testedStoryKeys);
         setUploadStatus({ message: 'Test data pushed to database successfully!', type: 'success' });
       } catch (e) {
         setUploadStatus({ message: e.message || 'Database upload failed.', type: 'error' });
       }
     };
-    // Upload to Xray handler
+    // Upload to Xray — same story set as DB save: only stories with Behave results in the UI
     const handleUploadXray = async () => {
-      const completedStoryIds = (bulkHierarchy || []).flatMap((epic) =>
-        (epic.stories || [])
-          .filter((story) => story.status === 'completed' && story.storyId)
-          .map((story) => story.storyId)
-      );
-      const issueIds = Array.from(new Set(completedStoryIds));
-      const fallbackIssueId = (jiraIssueKey || '').trim() || issueIds[0];
-
-      if (!fallbackIssueId && issueIds.length === 0) {
-        setUploadStatus({ message: 'No completed Jira stories available for upload.', type: 'error' });
+      const issueIds = storyKeysEligibleForDbSave(bulkHierarchy);
+      if (issueIds.length === 0) {
+        setUploadStatus({
+          message:
+            'No stories with test run results to upload. Run tests after generation, then upload to Xray.',
+          type: 'error',
+        });
         return;
       }
+      const fallbackIssueId = (jiraIssueKey || '').trim() || issueIds[0];
       setUploadStatus({ message: 'Uploading to Jira Xray...', type: 'loading' });
       try {
         const result = await uploadXrayReport({
           issueId: fallbackIssueId,
-          issueIds: issueIds.length > 0 ? issueIds : undefined,
+          issueIds,
           sessionId,
+          accessToken,
         });
         setUploadStatus({ message: 'Upload successful!', type: 'success', details: result });
       } catch (e) {
