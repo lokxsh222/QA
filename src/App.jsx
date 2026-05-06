@@ -871,6 +871,133 @@ function App() {
     setDbReuseModal(null);
   };
 
+  /** Materialize .feature files from Postgres for selected stories, download ZIP(s), hydrate UI, go to Test Cases. */
+  const handleDownloadTestCasesFromDb = async () => {
+    if (!jiraStory || jiraStory.length === 0) {
+      setGenerateStatus({
+        message: 'Select at least one story before downloading tests from the database.',
+        type: 'error',
+      });
+      return;
+    }
+
+    const items = jiraStory.map((storyKey) => {
+      const storyData = (jiraStories || []).find((item) => item.key === storyKey) || {};
+      const resolvedTestingUrl = (storyTestUrls?.[storyKey] || testUrl || '').trim();
+      return {
+        jira_story_id: storyData.key || storyKey,
+        jira_internal_id: storyData.id || null,
+        key: storyData.key || storyKey,
+        id: storyData.id || null,
+        summary: storyData.summary || null,
+        description: storyData.description || null,
+        epic_id: storyData.epic_key || null,
+        status: storyData.status || null,
+        priority: storyData.priority || null,
+        labels: storyData.labels || [],
+        assignee: storyData.assignee || null,
+        reporter: storyData.reporter || null,
+        created: storyData.created || null,
+        updated: storyData.updated || null,
+        issue_type: storyData.issue_type || null,
+        acceptance_criteria: storyData.acceptance_criteria || null,
+        testing_url: resolvedTestingUrl,
+      };
+    });
+
+    const missingUrl = items.find((item) => !item.testing_url);
+    if (missingUrl) {
+      setGenerateStatus({
+        message: `Testing URL is required for story ${missingUrl.jira_story_id}.`,
+        type: 'error',
+      });
+      return;
+    }
+
+    setReuseSummaryBanner(null);
+    setCanDownloadReport(false);
+    setReportData(null);
+    setTestOutput({ stdout: '', stderr: '' });
+    setGenerateStatus({
+      message: 'Loading tests from database…',
+      type: 'loading',
+      loadFromDbOnly: true,
+      orchestrationSteps: null,
+    });
+
+    try {
+      const results = [];
+      for (const item of items) {
+        const key = String(item.jira_story_id);
+        const orch = await jsonRequest(apiUrl('/api/qa/materialize-tests-from-db'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            session_id: sessionId,
+            story_id: key,
+            issue_key: key,
+          }),
+        });
+        const files = Array.isArray(orch?.output?.files) ? orch.output.files : [];
+        if (files.length === 0) {
+          throw new Error(`No feature files returned for ${key}.`);
+        }
+        results.push(mapOutputFilesToRunResult(item, files, { qaReuseSummary: null }));
+      }
+
+      const epicMap = new Map();
+      const flatAll = [];
+      let scenarioCount = 0;
+      let stepCount = 0;
+      for (const r of results) {
+        const eid = r.item.epic_id || 'UNASSIGNED';
+        if (!epicMap.has(eid)) epicMap.set(eid, []);
+        epicMap.get(eid).push(r.mappedStory);
+        r.flat.forEach((f) => flatAll.push(f));
+        scenarioCount += r.scCount;
+        stepCount += r.stCount;
+      }
+      setBulkHierarchy(
+        Array.from(epicMap.entries()).map(([epicId, stories]) => ({ epicId, stories }))
+      );
+      setFeatures(flatAll);
+      setStats({
+        features: flatAll.length,
+        scenarios: scenarioCount,
+        steps: stepCount,
+      });
+
+      for (const item of items) {
+        const key = String(item.jira_story_id);
+        const url = apiUrl(
+          `/api/features/download/all?session_id=${encodeURIComponent(sessionId)}&story_id=${encodeURIComponent(key)}`
+        );
+        const response = await fetch(url);
+        if (!response.ok) {
+          const errText = (await response.text().catch(() => '')) || response.statusText;
+          throw new Error(`Download failed for ${key}: ${errText || response.status}`);
+        }
+        const blob = await response.blob();
+        const downloadUrl = window.URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = downloadUrl;
+        link.download = `${key}_features.zip`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        window.URL.revokeObjectURL(downloadUrl);
+      }
+
+      setGenerateStatus(null);
+      setActiveSection('test-cases');
+    } catch (e) {
+      setGenerateStatus({
+        message: humanizeFetchError(e.message || 'Failed to load tests from database.'),
+        type: 'error',
+      });
+    }
+  };
+
   // Save Details → Xray flow (header button triggers this modal)
   const [savePhase, setSavePhase] = useState(null);
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
@@ -1227,6 +1354,8 @@ function App() {
                 handleGenerate={handleGenerate}
                 handleCancelGenerate={handleCancelGenerate}
                 onGenerationComplete={() => setActiveSection('test-cases')}
+                handleDownloadTestCasesFromDb={handleDownloadTestCasesFromDb}
+                hasStoriesSelected={Array.isArray(jiraStory) && jiraStory.length > 0}
               />
               {dbReuseModal && (
                 <ModalPortal>

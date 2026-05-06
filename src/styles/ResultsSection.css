@@ -1111,6 +1111,16 @@
   min-width: 140px;
 }
 
+.generate-panel .buttons-row-secondary {
+  margin-top: 4px;
+  justify-content: flex-start;
+}
+
+.generate-panel .download-db-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* Section header row used on Test Cases page to align heading and actions */
 .section-header-row {
   display: flex;

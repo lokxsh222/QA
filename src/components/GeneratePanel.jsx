@@ -12,7 +12,9 @@ function GeneratePanel({
   setGenerateStatus,
   handleGenerate,
   handleCancelGenerate,
-  onGenerationComplete
+  onGenerationComplete,
+  handleDownloadTestCasesFromDb = () => {},
+  hasStoriesSelected = false,
 }) {
   const [showModal, setShowModal] = useState(false);
 
@@ -105,6 +107,22 @@ function GeneratePanel({
             Generate Tests
           </button>
         </section>
+
+        <section className="buttons-row buttons-row-secondary">
+          <button
+            type="button"
+            className="action-btn gold-btn download-db-btn"
+            onClick={handleDownloadTestCasesFromDb}
+            disabled={!hasStoriesSelected}
+            title={
+              !hasStoriesSelected
+                ? 'Select at least one story in the sidebar, then load saved tests from the database'
+                : 'Load .feature files from the database for the selected story (or stories), download ZIP(s), and open Test Cases'
+            }
+          >
+            Download test cases
+          </button>
+        </section>
       </div>
 
       {showModal && (
@@ -135,7 +153,11 @@ function GeneratePanel({
                       </p>
                       <GenerationAnimation steps={generateStatus?.orchestrationSteps} />
                     </>
-                  ) : null}
+                  ) : (
+                    <p className="modal-message">
+                      {generateStatus?.message || 'Retrieving data from the DB…'}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <p className="modal-message">
