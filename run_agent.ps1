@@ -9,10 +9,10 @@ $env:STAGING_BUCKET = "gs://photonaipro"
 Write-Host "Environment variables set:" -ForegroundColor Green
 Write-Host "  DEFAULT_VERTEXAI_PROJECT: $env:DEFAULT_VERTEXAI_PROJECT"
 Write-Host "  DEFAULT_VERTEXAI_LOCATION: $env:DEFAULT_VERTEXAI_LOCATION"
-Write-Host "  STAGING_BUCKET: $env:STAGING_BUCKET"
+Write-Host "  STAGING_BUCKET: env:STAGING_BUCKET"
 Write-Host ""
 
-# Navigate to project directory
+# Navigate to project directory    
 Set-Location $PSScriptRoot
 
 Write-Host "Deploying agent..." -ForegroundColor Yellow
