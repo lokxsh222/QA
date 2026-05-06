@@ -1116,7 +1116,7 @@
   justify-content: flex-start;
 }
 
-.generate-panel .download-db-btn:disabled {
+.generate-panel .reuse-tests-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

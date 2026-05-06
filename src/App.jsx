@@ -871,11 +871,11 @@ function App() {
     setDbReuseModal(null);
   };
 
-  /** Materialize .feature files from Postgres for selected stories, download ZIP(s), hydrate UI, go to Test Cases. */
-  const handleDownloadTestCasesFromDb = async () => {
+  /** Materialize .feature files from Postgres for selected stories, hydrate UI, go to Test Cases (no file download). */
+  const handleReuseTestCasesFromDb = async () => {
     if (!jiraStory || jiraStory.length === 0) {
       setGenerateStatus({
-        message: 'Select at least one story before downloading tests from the database.',
+        message: 'Select at least one story before reusing tests from the database.',
         type: 'error',
       });
       return;
@@ -966,27 +966,6 @@ function App() {
         scenarios: scenarioCount,
         steps: stepCount,
       });
-
-      for (const item of items) {
-        const key = String(item.jira_story_id);
-        const url = apiUrl(
-          `/api/features/download/all?session_id=${encodeURIComponent(sessionId)}&story_id=${encodeURIComponent(key)}`
-        );
-        const response = await fetch(url);
-        if (!response.ok) {
-          const errText = (await response.text().catch(() => '')) || response.statusText;
-          throw new Error(`Download failed for ${key}: ${errText || response.status}`);
-        }
-        const blob = await response.blob();
-        const downloadUrl = window.URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = downloadUrl;
-        link.download = `${key}_features.zip`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        window.URL.revokeObjectURL(downloadUrl);
-      }
 
       setGenerateStatus(null);
       setActiveSection('test-cases');
@@ -1354,7 +1333,7 @@ function App() {
                 handleGenerate={handleGenerate}
                 handleCancelGenerate={handleCancelGenerate}
                 onGenerationComplete={() => setActiveSection('test-cases')}
-                handleDownloadTestCasesFromDb={handleDownloadTestCasesFromDb}
+                handleReuseTestCasesFromDb={handleReuseTestCasesFromDb}
                 hasStoriesSelected={Array.isArray(jiraStory) && jiraStory.length > 0}
               />
               {dbReuseModal && (

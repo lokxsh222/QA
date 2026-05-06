@@ -13,7 +13,7 @@ function GeneratePanel({
   handleGenerate,
   handleCancelGenerate,
   onGenerationComplete,
-  handleDownloadTestCasesFromDb = () => {},
+  handleReuseTestCasesFromDb = () => {},
   hasStoriesSelected = false,
 }) {
   const [showModal, setShowModal] = useState(false);
@@ -111,16 +111,16 @@ function GeneratePanel({
         <section className="buttons-row buttons-row-secondary">
           <button
             type="button"
-            className="action-btn gold-btn download-db-btn"
-            onClick={handleDownloadTestCasesFromDb}
+            className="action-btn gold-btn reuse-tests-btn"
+            onClick={handleReuseTestCasesFromDb}
             disabled={!hasStoriesSelected}
             title={
               !hasStoriesSelected
                 ? 'Select at least one story in the sidebar, then load saved tests from the database'
-                : 'Load .feature files from the database for the selected story (or stories), download ZIP(s), and open Test Cases'
+                : 'Load .feature files from the database for the selected story (or stories) and open Test Cases'
             }
           >
-            Download test cases
+            Reuse test case
           </button>
         </section>
       </div>
