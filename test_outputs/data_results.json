@@ -1,0 +1,379 @@
+{
+  "d1_sql_analysis": {
+    "success": true,
+    "sp_ast": [
+      {
+        "type": "StoredProcedure",
+        "schema": "dbo",
+        "name": "sp_GetCustomerProfile",
+        "source_file": "customer_procedures.sql",
+        "parameters": [
+          {
+            "name": "CustomerId",
+            "data_type": "INT",
+            "is_output": false
+          },
+          {
+            "name": "CustomerId",
+            "data_type": "AND",
+            "is_output": false
+          }
+        ],
+        "tables_referenced": [
+          "Addresses",
+          "Customers",
+          "Memberships"
+        ],
+        "has_transaction": false,
+        "has_cursor": false,
+        "has_dynamic_sql": false,
+        "has_temp_tables": false,
+        "body_length": 499,
+        "line_count": 15
+      },
+      {
+        "type": "StoredProcedure",
+        "schema": "dbo",
+        "name": "sp_GetCustomerOrders",
+        "source_file": "customer_procedures.sql",
+        "parameters": [
+          {
+            "name": "CustomerId",
+            "data_type": "INT",
+            "is_output": false
+          },
+          {
+            "name": "StartDate",
+            "data_type": "DATE",
+            "is_output": false
+          },
+          {
+            "name": "EndDate",
+            "data_type": "DATE",
+            "is_output": false
+          },
+          {
+            "name": "PageSize",
+            "data_type": "INT",
+            "is_output": false
+          },
+          {
+            "name": "PageNumber",
+            "data_type": "INT",
+            "is_output": false
+          },
+          {
+            "name": "CustomerId",
+            "data_type": "AND",
+            "is_output": false
+          },
+          {
+            "name": "StartDate",
+            "data_type": "IS",
+            "is_output": false
+          },
+          {
+            "name": "EndDate",
+            "data_type": "IS",
+            "is_output": false
+          },
+          {
+            "name": "Offset",
+            "data_type": "ROWS",
+            "is_output": false
+          },
+          {
+            "name": "PageSize",
+            "data_type": "ROWS",
+            "is_output": false
+          }
+        ],
+        "tables_referenced": [
+          "OrderItems",
+          "Orders"
+        ],
+        "has_transaction": false,
+        "has_cursor": false,
+        "has_dynamic_sql": false,
+        "has_temp_tables": false,
+        "body_length": 772,
+        "line_count": 23
+      },
+      {
+        "type": "StoredProcedure",
+        "schema": "dbo",
+        "name": "sp_CreateOrder",
+        "source_file": "customer_procedures.sql",
+        "parameters": [
+          {
+            "name": "CustomerId",
+            "data_type": "INT",
+            "is_output": false
+          },
+          {
+            "name": "Items",
+            "data_type": "OrderItemTableType",
+            "is_output": false
+          },
+          {
+            "name": "ShippingMethod",
+            "data_type": "VARCHAR(50)",
+            "is_output": false
+          },
+          {
+            "name": "OrderId",
+            "data_type": "INT",
+            "is_output": true
+          },
+          {
+            "name": "TotalAmount",
+            "data_type": "DECIMAL(10",
+            "is_output": false
+          },
+          {
+            "name": "Items",
+            "data_type": "i",
+            "is_output": false
+          },
+          {
+            "name": "Items",
+            "data_type": "i",
+            "is_output": false
+          }
+        ],
+        "tables_referenced": [
+          "Memberships",
+          "OrderItems",
+          "Orders",
+          "Products"
+        ],
+        "has_transaction": true,
+        "has_cursor": false,
+        "has_dynamic_sql": false,
+        "has_temp_tables": false,
+        "body_length": 1033,
+        "line_count": 28
+      }
+    ],
+    "total_stored_procedures": 3,
+    "complexity_estimates": {
+      "total_sps": 3,
+      "with_transactions": 1,
+      "with_cursors": 0,
+      "with_dynamic_sql": 0,
+      "with_temp_tables": 0,
+      "avg_body_length": 768.0
+    },
+    "hitl_escalations": [
+      {
+        "type": "Address cardinality and lifecycle",
+        "reason": "Need confirmation whether customers have only one active/primary address, multiple addresses, or address history/audit requirements. This directly affects embed-vs-reference design.",
+        "severity": "High"
+      },
+      {
+        "type": "Membership ownership and cardinality",
+        "reason": "Need to verify whether membership is strictly one-to-one with customer and whether points/level are the only required fields or if there is a separate membership event ledger.",
+        "severity": "High"
+      },
+      {
+        "type": "Order item document size and enrichment",
+        "reason": "Need expected maximum items per order and whether product metadata beyond price must be snapshotted. This impacts embedded order item structure and document size safety.",
+        "severity": "High"
+      },
+      {
+        "type": "Pagination strategy",
+        "reason": "Current procedure uses OFFSET pagination, which degrades at high page numbers. Confirm whether MongoDB migration should preserve exact behavior or move to cursor/seek pagination.",
+        "severity": "Medium"
+      },
+      {
+        "type": "Transactional consistency requirements",
+        "reason": "sp_CreateOrder performs multi-entity transactional writes. Need confirmation whether strict ACID semantics must be preserved across orders and membership updates, or whether eventual consistency/event-driven points updates are acceptable.",
+        "severity": "High"
+      },
+      {
+        "type": "Inventory and product price consistency",
+        "reason": "Procedure reads current product prices but does not show inventory reservation or price-lock rules. Need business confirmation on pricing authority, discounting, and concurrency behavior during checkout.",
+        "severity": "High"
+      },
+      {
+        "type": "Customer identifier mapping",
+        "reason": "Need decision on whether legacy integer CustomerId/OrderId/ProductId remain as business keys in MongoDB or are replaced by ObjectId with legacy IDs preserved as alternate unique fields.",
+        "severity": "Medium"
+      },
+      {
+        "type": "Unique constraints",
+        "reason": "Email uniqueness is inferred but not proven from schema/procedures. Human validation is required before creating unique indexes that may reject existing data.",
+        "severity": "Medium"
+      }
+    ],
+    "skill_used": "parse.stored_procedures",
+    "timestamp": "2026-03-31T13:44:03.391214",
+    "capability": "SQL_ANALYSIS",
+    "skill_executed": "analyze.sql",
+    "status": "success",
+    "agent": "s2j-sql-analyzer-001"
+  },
+  "d2_mongodb_migration": {
+    "success": true,
+    "mongodb_schemas": {
+      "customers": {
+        "collection": "customers",
+        "source_table": "Customer",
+        "strategy": "reference",
+        "validator": {
+          "$jsonSchema": {
+            "bsonType": "object",
+            "required": [
+              "_id",
+              "name",
+              "email"
+            ],
+            "properties": {
+              "_id": {
+                "bsonType": "objectId"
+              },
+              "name": {
+                "bsonType": "string"
+              },
+              "email": {
+                "bsonType": "string"
+              },
+              "phone": {
+                "bsonType": "string"
+              },
+              "created_at": {
+                "bsonType": "date"
+              }
+            }
+          }
+        },
+        "embedded_children": []
+      },
+      "orders": {
+        "collection": "orders",
+        "source_table": "Order",
+        "strategy": "embed",
+        "validator": {
+          "$jsonSchema": {
+            "bsonType": "object",
+            "required": [
+              "_id",
+              "customer_id",
+              "order_date"
+            ],
+            "properties": {
+              "_id": {
+                "bsonType": "objectId"
+              },
+              "customer_id": {
+                "bsonType": "string"
+              },
+              "order_date": {
+                "bsonType": "date"
+              },
+              "total_amount": {
+                "bsonType": "decimal"
+              },
+              "status": {
+                "bsonType": "string"
+              },
+              "order_items": {
+                "bsonType": "array",
+                "items": {
+                  "bsonType": "object",
+                  "properties": {
+                    "product_id": {
+                      "bsonType": "string"
+                    },
+                    "quantity": {
+                      "bsonType": "int"
+                    },
+                    "unit_price": {
+                      "bsonType": "decimal"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "embedded_children": [
+          "OrderItem"
+        ]
+      },
+      "products": {
+        "collection": "products",
+        "source_table": "Product",
+        "strategy": "reference",
+        "validator": {
+          "$jsonSchema": {
+            "bsonType": "object",
+            "required": [
+              "_id",
+              "name",
+              "price"
+            ],
+            "properties": {
+              "_id": {
+                "bsonType": "objectId"
+              },
+              "name": {
+                "bsonType": "string"
+              },
+              "description": {
+                "bsonType": "string"
+              },
+              "price": {
+                "bsonType": "decimal"
+              },
+              "category": {
+                "bsonType": "string"
+              },
+              "stock_quantity": {
+                "bsonType": "int"
+              }
+            }
+          }
+        },
+        "embedded_children": []
+      }
+    },
+    "spring_data_repositories": {},
+    "aggregation_pipelines": {},
+    "service_layer_files": {},
+    "etl_migration_scripts": {},
+    "mongodb_index_definitions": {},
+    "data_validation_tests": {
+      "test_validate_customers": "def test_validate_customers(db):\n    collection = db['customers']\n    # Verify collection exists\n    assert 'customers' in db.list_collection_names()\n\n    # Verify required fields on sample documents\n    sample = collection.find_one()\n    if sample:\n        assert 'name' in sample, 'Missing required field: name'\n        assert 'email' in sample, 'Missing required field: email'\n\n    # Verify document count\n    count = collection.count_documents({})\n    assert count > 0, 'Collection customers is empty after migration'\n",
+      "test_validate_orders": "def test_validate_orders(db):\n    collection = db['orders']\n    # Verify collection exists\n    assert 'orders' in db.list_collection_names()\n\n    # Verify required fields on sample documents\n    sample = collection.find_one()\n    if sample:\n        assert 'customer_id' in sample, 'Missing required field: customer_id'\n        assert 'order_date' in sample, 'Missing required field: order_date'\n\n    # Verify document count\n    count = collection.count_documents({})\n    assert count > 0, 'Collection orders is empty after migration'\n",
+      "test_validate_products": "def test_validate_products(db):\n    collection = db['products']\n    # Verify collection exists\n    assert 'products' in db.list_collection_names()\n\n    # Verify required fields on sample documents\n    sample = collection.find_one()\n    if sample:\n        assert 'name' in sample, 'Missing required field: name'\n        assert 'price' in sample, 'Missing required field: price'\n\n    # Verify document count\n    count = collection.count_documents({})\n    assert count > 0, 'Collection products is empty after migration'\n"
+    },
+    "traceability_entries": [
+      {
+        "source": "table::Customer",
+        "target": "collection::customers",
+        "strategy": "reference"
+      },
+      {
+        "source": "table::Order",
+        "target": "collection::orders",
+        "strategy": "embed"
+      },
+      {
+        "source": "table::Product",
+        "target": "collection::products",
+        "strategy": "reference"
+      }
+    ],
+    "conversion_notes": [
+      "Mock output generated \u2014 no relational schema provided"
+    ],
+    "hitl_escalations": [],
+    "skill_used": "generate.document_schemas",
+    "timestamp": "2026-03-31T13:44:38.454673",
+    "capability": "MONGODB_MIGRATION",
+    "skill_executed": "migrate.mongodb",
+    "status": "success",
+    "agent": "s2j-mongodb-migrator-001"
+  }
+}

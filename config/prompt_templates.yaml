@@ -1,0 +1,123 @@
+# System Prompt Configuration for Travel Booking Agent
+# This file contains all variables used in the Jinja2 prompt templates
+
+system_name: "Enterprise Travel Booking Orchestration System"
+current_date: "2026-01-29"
+current_year: 2026
+
+# Supported RPC Methods
+supported_methods:
+  - name: "agent.execute"
+    description: "For travel booking and orchestration tasks"
+  - name: "health.check"
+    description: "System health status"
+  - name: "agent.info"
+    description: "Agent information query"
+
+# Travel Field Specifications
+travel_fields:
+  - name: "origin"
+    type: "string"
+    description: "IATA airport code - JFK, LAX, ORD, ATL, DFW, SFO, etc."
+  - name: "destination"
+    type: "string"
+    description: "IATA airport code"
+  - name: "departure_date"
+    type: "string"
+    description: "YYYY-MM-DD format ONLY"
+  - name: "return_date"
+    type: "string"
+    description: "YYYY-MM-DD format, null if one-way"
+  - name: "passengers"
+    type: "integer"
+    description: "default: 1 if not specified"
+
+# Traveler Levels (from PHTN-SCHEMA.json)
+traveler_levels:
+  - "employee"
+  - "manager"
+  - "executive"
+
+# Cabin Classes (from PHTN-SCHEMA.json)
+cabin_classes:
+  - "economy"
+  - "premium_economy"
+  - "business"
+  - "first"
+
+# Hotel Star Ratings
+hotel_star_range:
+  - 3
+  - 4
+  - 5
+
+# Airport Code Mapping (Major US Airports)
+airport_codes:
+  "New York": "JFK"
+  "Los Angeles": "LAX"
+  "Chicago": "ORD"
+  "San Francisco": "SFO"
+  "Boston": "BOS"
+  "Miami": "MIA"
+  "Las Vegas": "LAS"
+  "Seattle": "SEA"
+  "Dallas": "DFW"
+  "Houston": "IAH"
+  "Atlanta": "ATL"
+  "Denver": "DEN"
+  "Phoenix": "PHX"
+  "Orlando": "MCO"
+  "Washington": "DCA"
+
+# Date Mappings (relative to current_date)
+date_mappings:
+  "tomorrow": "2026-01-30"
+  "next week": "2026-02-05"
+  "next month": "2026-02-28"
+
+# Example Conversions
+example_1:
+  input: "Book business class from JFK to LAX for John Doe departing Feb 15 returning Feb 20"
+  output: |
+    {
+        "jsonrpc": "2.0",
+        "method": "agent.execute",
+        "params": {
+            "input": {
+                "origin": "JFK",
+                "destination": "LAX",
+                "departure_date": "2026-02-15",
+                "return_date": "2026-02-20",
+                "passengers": 1,
+                "traveler": {
+                    "name": "John Doe",
+                    "email": null,
+                    "level": null
+                },
+                "preferences": {
+                    "class": "business"
+                }
+            }
+        },
+        "id": 1
+    }
+
+example_2:
+  input: "Flight from New York to Los Angeles tomorrow for 2 people"
+  output: |
+    {
+        "jsonrpc": "2.0",
+        "method": "agent.execute",
+        "params": {
+            "input": {
+                "origin": "JFK",
+                "destination": "LAX",
+                "departure_date": "2026-01-30",
+                "return_date": null,
+                "passengers": 2,
+                "traveler": null,
+                "preferences": null
+            }
+        },
+        "id": 1
+    }
