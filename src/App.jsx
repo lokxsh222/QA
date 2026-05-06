@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion';
 import './styles/App.css';
 import './styles/Charts.css';
+import './styles/EntryGate.css';
 import InputSection from './components/InputSection';
+import EntryGate from './components/EntryGate';
 import GeneratePanel from './components/GeneratePanel';
 import TestCasesSection from './components/TestCasesSection';
 import ModalPortal from './components/ModalPortal';
@@ -13,7 +15,7 @@ import TestCaseMethodChart from './components/TestCaseMethodChart';
 import GlowOrbs from './components/GlowOrbs';
 import { JiraIcon, TestCasesIcon, DashboardIcon, ZapIcon } from './components/Icons';
 import { StaggerContainer, StaggerItem } from './components/AnimatedCard';
-import { apiUrl, newId } from './apiBase';
+import { apiUrl, newId, bffAbsoluteUrl } from './apiBase';
 import {
   getBehaveFeatureList,
   aggregateScenarioStats,
@@ -276,9 +278,11 @@ function App() {
   });
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
+    const path = window.location.pathname || '/';
     if (params.get('token')) {
-      window.history.replaceState({}, document.title, window.location.pathname || '/');
+      window.history.replaceState({ qaGa: 'target' }, document.title, path);
     }
   }, []);
 
@@ -338,7 +342,67 @@ function App() {
       }
     };
   const [fileContent, setFileContent] = useState('');
-  const [testUrl, setTestUrl] = useState('http://localhost:4000');
+  const [testUrl, setTestUrl] = useState(() => {
+    if (typeof window === 'undefined') return 'http://localhost:4000';
+    try {
+      const t = sessionStorage.getItem('qa_agent_test_target');
+      if (t === 'backend') return 'http://localhost:4000';
+      if (t === 'frontend') return 'http://localhost:3000';
+    } catch (_) {
+      /* ignore */
+    }
+    return 'http://localhost:4000';
+  });
+  const [entryStep, setEntryStep] = useState(() => {
+    if (typeof window === 'undefined') return 'login';
+    try {
+      const tok = window.localStorage.getItem('jira_access_token');
+      if (!tok) return 'login';
+      if (!sessionStorage.getItem('qa_agent_test_target')) return 'target';
+      return 'done';
+    } catch {
+      return 'login';
+    }
+  });
+  const prevEntryStepRef = useRef(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (entryStep !== 'login') return;
+    if (window.history.state && window.history.state.qaGa != null) return;
+    const path = window.location.pathname || '/';
+    window.history.replaceState({ qaGa: 'login' }, document.title, path);
+  }, [entryStep]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const path = window.location.pathname || '/';
+    if (prevEntryStepRef.current === null) {
+      prevEntryStepRef.current = entryStep;
+      return;
+    }
+    const prev = prevEntryStepRef.current;
+    prevEntryStepRef.current = entryStep;
+    if (entryStep === 'done' && prev === 'target') {
+      window.history.pushState({ qaGa: 'workspace' }, document.title, path);
+    } else if (entryStep === 'target' && prev === 'login') {
+      window.history.replaceState({ qaGa: 'target' }, document.title, path);
+    } else if (entryStep === 'login') {
+      window.history.replaceState({ qaGa: 'login' }, document.title, path);
+    }
+  }, [entryStep]);
+
+  useEffect(() => {
+    const onPop = () => {
+      const qa = window.history.state && window.history.state.qaGa;
+      if (qa === 'target') setEntryStep('target');
+      else if (qa === 'workspace') setEntryStep('done');
+      else if (qa === 'login') setEntryStep('login');
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
   const [features, setFeatures] = useState([]);
   const [bulkHierarchy, setBulkHierarchy] = useState([]);
   const [stats, setStats] = useState({ features: '-', scenarios: '-', steps: '-' });
@@ -357,8 +421,6 @@ function App() {
   const [jiraDescription, setJiraDescription] = useState("");
   const [jiraSummary, setJiraSummary] = useState("");
   const [jiraBaseUrl, setJiraBaseUrl] = useState("");
-  const [jiraTextFileContent, setJiraTextFileContent] = useState('');
-  const [jiraTextFileName, setJiraTextFileName] = useState('');
   const [jiraProject, setJiraProject] = useState('');
   const [jiraEpic, setJiraEpic] = useState([]);
   const [jiraStory, setJiraStory] = useState([]);
@@ -1135,6 +1197,32 @@ function App() {
     }
   };
 
+  const completeEntryTarget = (mode) => {
+    if (mode !== 'backend') return;
+    try {
+      sessionStorage.setItem('qa_agent_test_target', 'backend');
+    } catch (_) {
+      /* ignore */
+    }
+    setTestUrl('http://localhost:4000');
+    setEntryStep('done');
+  };
+
+  if (entryStep !== 'done') {
+    return (
+      <>
+        <GlowOrbs />
+        <EntryGate
+          step={entryStep}
+          onPickTarget={completeEntryTarget}
+          onJiraOAuth={() => {
+            window.location.replace(bffAbsoluteUrl('/api/qa/jira/login'));
+          }}
+        />
+      </>
+    );
+  }
+
   return (
     <>
       <GlowOrbs />
@@ -1186,6 +1274,34 @@ function App() {
           </div>
         </div>
         <div className="header-right">
+          <motion.button
+            type="button"
+            className="entry-sign-out"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ delay: 0.55 }}
+            onClick={() => {
+              try {
+                sessionStorage.removeItem('qa_agent_user');
+                sessionStorage.removeItem('qa_agent_test_target');
+                window.localStorage.removeItem('jira_access_token');
+              } catch (_) {
+                /* ignore */
+              }
+              setAccessToken(null);
+              prevEntryStepRef.current = null;
+              setEntryStep('login');
+              setTestUrl('http://localhost:4000');
+              try {
+                const p = window.location.pathname || '/';
+                window.history.replaceState({ qaGa: 'login' }, document.title, p);
+              } catch (_) {
+                /* ignore */
+              }
+            }}
+          >
+            Sign out
+          </motion.button>
           <motion.div 
             className="header-badge"
             initial={{ scale: 0 }}
@@ -1308,10 +1424,6 @@ function App() {
                 jiraSummary={jiraSummary}
                 setJiraSummary={setJiraSummary}
                 setJiraBaseUrl={setJiraBaseUrl}
-                jiraTextFileContent={jiraTextFileContent}
-                setJiraTextFileContent={setJiraTextFileContent}
-                jiraTextFileName={jiraTextFileName}
-                setJiraTextFileName={setJiraTextFileName}
                 jiraProject={jiraProject}
                 setJiraProject={setJiraProject}
                 jiraEpic={jiraEpic}

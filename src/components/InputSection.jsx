@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import JiraIssueDetail from './JiraIssueDetail';
-import { apiUrl, bffAbsoluteUrl } from '../apiBase';
+import { apiUrl } from '../apiBase';
 import '../styles/InputSection.css';
 
 function InputSection({
@@ -19,10 +19,6 @@ function InputSection({
   jiraSummary,
   setJiraSummary,
   setJiraBaseUrl,
-  jiraTextFileContent,
-  setJiraTextFileContent,
-  jiraTextFileName,
-  setJiraTextFileName,
   jiraProject,
   setJiraProject,
   jiraEpic,
@@ -36,8 +32,6 @@ function InputSection({
   handleGenerate,
   generateStatus
 }) {
-  const jiraTextFileInputRef = useRef(null);
-
   // Lifted fetch state
   const [jiraIssue, setJiraIssue] = useState(null);
   const [jiraLoading, setJiraLoading] = useState(false);
@@ -253,10 +247,6 @@ function InputSection({
     setStoryTestUrls(prev => ({ ...prev, [storyKey]: url }));
   };
 
-  const redirectJiraLogin = () => {
-    window.location.href = bffAbsoluteUrl('/api/qa/jira/login');
-  };
-
   const jiraFetch = useCallback(
     async (path, init = {}) => {
       const headers = { ...(init.headers || {}), ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) };
@@ -268,7 +258,7 @@ function InputSection({
           /* ignore */
         }
         setAccessToken(null);
-        throw new Error('Jira login required — use Sign in to Jira below.');
+        throw new Error('Jira login required — use Sign out in the header, then sign in again.');
       }
       return resp;
     },
@@ -380,30 +370,6 @@ function InputSection({
     fetchStories();
   }, [jiraEpic, selectedStatus, accessToken, jiraFetch]);
 
-  // When a text file is loaded, synthesise the issue object immediately
-  useEffect(() => {
-    if (jiraTextFileContent?.trim()) {
-      const parsedSummary =
-        jiraTextFileContent.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ||
-        jiraTextFileName ||
-        'Uploaded file';
-      const uploadedIssue = {
-        key: jiraTextFileName || 'Uploaded Text File',
-        summary: parsedSummary,
-        description: jiraTextFileContent,
-        source: 'text-file',
-      };
-      setJiraIssue(uploadedIssue);
-      setJiraFetchError(null);
-      setJiraDescription(uploadedIssue.description || '');
-      setJiraSummary(uploadedIssue.summary || '');
-      setJiraBaseUrl('');
-    } else if (!jiraIssueKey) {
-      setJiraIssue(null);
-      setJiraFetchError(null);
-    }
-  }, [jiraTextFileContent]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const fetchJiraIssue = async () => {
     if (!jiraIssueKey) return;
     setJiraLoading(true);
@@ -442,28 +408,6 @@ function InputSection({
       setJiraLoading(false);
     }
   };
-
-  const handleJiraTextUpload = () => {
-    const file = jiraTextFileInputRef.current?.files[0];
-    if (!file) { setUploadStatus({ message: 'Please select a file.', type: 'error' }); return; }
-    if (!file.name.endsWith('.txt')) { setUploadStatus({ message: 'Only .txt files are supported.', type: 'error' }); return; }
-    setUploadStatus({ message: 'Loading file...', type: 'loading' });
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const content = e.target.result || '';
-      const summaryFromFile = content.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || file.name;
-      setJiraTextFileContent(content);
-      setJiraTextFileName(file.name);
-      setJiraDescription(content);
-      setJiraSummary(summaryFromFile.slice(0, 180));
-      setJiraBaseUrl('');
-      setUploadStatus({ message: 'Jira text file loaded.', type: 'success' });
-    };
-    reader.onerror = () => setUploadStatus({ message: 'Error reading file.', type: 'error' });
-    reader.readAsText(file);
-  };
-
-  const hasJiraInput = !!(jiraIssueKey || jiraTextFileContent);
 
   const containerVariants = {
     hidden: { opacity: 0 },
@@ -737,86 +681,6 @@ function InputSection({
           */}
         </motion.div>
 
-        {/* Jira Ticket input row - COMMENTED OUT
-        <motion.div className="jira-input-area" variants={itemVariants}>
-          <label className="jira-input-label" htmlFor="jiraIssueKey">Jira Ticket</label>
-          <div className="jira-input-row">
-            <input
-              id="jiraIssueKey"
-              type="text"
-              value={jiraIssueKey}
-              className="endpoint-input"
-              onChange={(e) => {
-                setJiraIssueKey(e.target.value);
-                if (jiraTextFileContent) {
-                  setJiraTextFileContent('');
-                  setJiraTextFileName('');
-                  setJiraIssue(null);
-                  setJiraFetchError(null);
-                }
-              }}
-              placeholder="e.g. ABC-123"
-              onKeyDown={(e) => { if (e.key === 'Enter') fetchJiraIssue(); }}
-            />
-            <motion.button
-              className="fetch-jira-btn"
-              onClick={fetchJiraIssue}
-              disabled={!jiraIssueKey || jiraLoading || !!jiraTextFileContent}
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
-            >
-              {jiraLoading ? '…' : 'Fetch'}
-            </motion.button>
-          </div>
-        </motion.div>
-        */}
-
-        {/* Jira details panel placeholder */}
-        <motion.div className="jira-details-panel" variants={itemVariants}>
-          {jiraFetchError ? (
-            <div className="jira-panel-error">
-              <span className="error-icon">⚠️</span>
-              <p>{jiraFetchError}</p>
-            </div>
-          ) : jiraLoading ? (
-            <div className="jira-panel-loading">
-              <motion.div 
-                className="loading-spinner"
-                animate={{ rotate: 360 }}
-                transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
-              >
-                ⏳
-              </motion.div>
-              <p>Fetching Jira issue...</p>
-            </div>
-          ) : jiraIssue ? (
-            <div className="jira-panel-success">
-              <span className="success-icon">✅</span>
-              <p>Issue <strong>{jiraIssue.key}</strong> loaded successfully.</p>
-              <button 
-                className="view-details-btn"
-                onClick={() => setShowJiraModal(true)}
-              >
-                View Details
-              </button>
-            </div>
-          ) : (
-            <div className="jira-panel-empty">
-              <motion.div 
-                className="jira-panel-empty-icon"
-                animate={{ 
-                  scale: [1, 1.1, 1],
-                  rotate: [0, 5, -5, 0]
-                }}
-                transition={{ duration: 2, repeat: Infinity }}
-              >
-                🎫
-              </motion.div>
-              <p>Enter a Jira ticket key and click <strong>Fetch Issue</strong>, or upload a <strong>.txt</strong> file below.</p>
-            </div>
-          )}
-        </motion.div>
-
         {/* Jira Details Modal */}
         {showJiraModal && jiraIssue && ReactDOM.createPortal(
           <div className="modal-overlay jira-modal-overlay" onClick={() => setShowJiraModal(false)}>
@@ -841,8 +705,6 @@ function InputSection({
                   onClear={() => {
                     setJiraIssueKey('');
                     setJiraIssue(null);
-                    setJiraTextFileContent('');
-                    setJiraTextFileName('');
                     setJiraTestCases([]);
                     setJiraDescription('');
                     setJiraSummary('');
@@ -857,8 +719,6 @@ function InputSection({
                   onClick={() => {
                     setJiraIssueKey('');
                     setJiraIssue(null);
-                    setJiraTextFileContent('');
-                    setJiraTextFileName('');
                     setJiraTestCases([]);
                     setJiraDescription('');
                     setJiraSummary('');
@@ -1035,49 +895,6 @@ function InputSection({
           </div>,
           document.body
         )}
-
-        {/* Upload Jira Text — pinned to bottom */}
-        <motion.div className="jira-upload-footer" variants={itemVariants}>
-          <input
-            ref={jiraTextFileInputRef}
-            type="file"
-            accept=".txt,text/plain"
-            style={{ display: 'none' }}
-            onChange={handleJiraTextUpload}
-          />
-          <motion.button
-            className="endpoint-btn-row upload-jira-text-btn"
-            onClick={() => jiraTextFileInputRef.current?.click()}
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.98 }}
-          >
-            Upload Jira Text
-          </motion.button>
-          {!accessToken ? (
-            <button
-              type="button"
-              className="endpoint-btn-row jira-oauth-link-btn"
-              onClick={redirectJiraLogin}
-            >
-              Sign in to Jira
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="endpoint-btn-row jira-oauth-link-btn"
-              onClick={() => {
-                setAccessToken(null);
-                try {
-                  localStorage.removeItem('jira_access_token');
-                } catch (_) {
-                  /* ignore */
-                }
-              }}
-            >
-              Disconnect Jira
-            </button>
-          )}
-        </motion.div>
 
       </motion.div>
     </motion.div>
