@@ -29,8 +29,7 @@ function TestCasesSection({
   jiraBaseUrl,
   canDownloadReport,
   sessionId,
-  storyId,
-  onFeatureContentSaved
+  storyId
   , showActions = true
 }) {
   // Run Tests modal
@@ -264,10 +263,10 @@ function TestCasesSection({
       ) : (
         <>
           {/* Advanced hierarchical results view */}
-          <AdvancedResultsView stats={stats} bulkHierarchy={bulkHierarchy} reportData={reportData} sessionId={sessionId} onFeatureContentSaved={onFeatureContentSaved} onRunStory={(s)=>{ /* optional run handler */ setSelectedStory(s); }} />
+          <AdvancedResultsView stats={stats} bulkHierarchy={bulkHierarchy} reportData={reportData} onRunStory={(s)=>{ /* optional run handler */ setSelectedStory(s); }} />
 
           {selectedStory && (
-            <FeaturePreview story={selectedStory} onClose={handleClosePreview} reportData={reportData} sessionId={sessionId} onFeatureContentSaved={onFeatureContentSaved} />
+            <FeaturePreview story={selectedStory} onClose={handleClosePreview} reportData={reportData} />
           )}
 
           {showFeaturesHierarchy && (

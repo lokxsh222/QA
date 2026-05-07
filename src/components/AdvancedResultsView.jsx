@@ -4,7 +4,7 @@ import '../styles/ResultsSection.css';
 import { DownloadIcon } from './Icons';
 import { getBehaveFeatureList, aggregateScenarioStats } from '../utils/behaveReport';
 
-export default function AdvancedResultsView({ bulkHierarchy = [], stats = {}, reportData = null, onRunStory, sessionId = null, onFeatureContentSaved }){
+export default function AdvancedResultsView({ bulkHierarchy = [], stats = {}, reportData = null, onRunStory }){
   const [selectedEpicIdx, setSelectedEpicIdx] = useState(0);
   const [selectedStory, setSelectedStory] = useState(null);
   const [query, setQuery] = useState('');
@@ -138,15 +138,7 @@ export default function AdvancedResultsView({ bulkHierarchy = [], stats = {}, re
         </main>
       </div>
 
-      {selectedStory && (
-        <FeaturePreview
-          story={selectedStory}
-          onClose={() => setSelectedStory(null)}
-          reportData={reportData}
-          sessionId={sessionId}
-          onFeatureContentSaved={onFeatureContentSaved}
-        />
-      )}
+      {selectedStory && <FeaturePreview story={selectedStory} onClose={()=>setSelectedStory(null)} reportData={reportData} />}
     </div>
   );
 }

@@ -546,79 +546,6 @@
   padding: clamp(20px, 3vw, 32px);
   padding-bottom: 0;
 }
-
-/* Top row: story id (left) + status + SCENARIOS + EDIT GHERKIN + Close (right) — matches legacy layout */
-.feature-preview-title-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 16px;
-  margin: 0;
-}
-.feature-preview-title {
-  margin: 0;
-  flex: 1 1 auto;
-  min-width: 0;
-  line-height: 1.2;
-}
-.feature-preview-header-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px 10px;
-  flex: 0 1 auto;
-}
-.feature-preview-status-inline {
-  font-size: 14px;
-  padding: 8px 12px;
-  max-width: min(100%, 280px);
-  text-align: center;
-  line-height: 1.25;
-}
-/* View mode buttons: outlined default, active = gold (edit mode uses solid gold when active like legacy) */
-.feature-preview-view-btn {
-  padding: 8px 14px;
-  border-radius: 8px;
-  border: 1px solid rgba(100, 100, 100, 0.85);
-  background: rgba(20, 20, 20, 0.95);
-  color: #e8e8e8;
-  font-weight: 700;
-  font-size: 0.75rem;
-  letter-spacing: 0.05em;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color 0.2s, background 0.2s, color 0.2s;
-}
-.feature-preview-view-btn:hover {
-  border-color: rgba(210, 166, 87, 0.55);
-  color: #fff;
-}
-.feature-preview-view-btn.is-active {
-  border-color: rgba(210, 166, 87, 0.75);
-  color: #d2a657;
-  background: rgba(15, 15, 15, 0.98);
-  box-shadow: 0 0 0 1px rgba(210, 166, 87, 0.15);
-}
-.feature-preview-view-btn.feature-preview-view-btn--edit.is-active {
-  background: linear-gradient(135deg, #d2a657 0%, #b8924a 100%);
-  border-color: rgba(210, 166, 87, 0.9);
-  color: #0f0f0f;
-  box-shadow: none;
-}
-.feature-preview-close-btn {
-  flex-shrink: 0;
-}
-.feature-preview-summary {
-  color: #c7c7c7;
-  margin-top: 10px;
-  font-size: 0.95rem;
-  line-height: 1.45;
-}
-.feature-preview-endpoints {
-  margin-top: 12px;
-}
 .feature-preview-modal .feature-tab-content {
   flex: 1 1 auto;
   min-height: 0;
@@ -639,7 +566,7 @@
 .feature-tabs-inner {
   display: flex;
   gap: 4px;
-  padding: 16px clamp(20px, 3vw, 32px) 0 clamp(20px, 3vw, 32px);
+  padding: 16px 32px 0 32px;
   border-bottom: 1px solid rgba(42, 42, 42, 0.6);
   min-width: min-content;
   box-sizing: border-box;
@@ -674,52 +601,6 @@
   max-height: 70vh;
   overflow-y: auto;
 }
-
-/* SCENARIOS / EDIT GHERKIN moved into .feature-preview-header-actions (legacy alignment) */
-
-.gherkin-editor-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.gherkin-editor-textarea {
-  width: 100%;
-  min-height: min(52vh, 640px);
-  box-sizing: border-box;
-  padding: 14px 16px;
-  border-radius: 10px;
-  border: 1px solid #2a2a2a;
-  background: #0f0f0f;
-  color: #e8e8e8;
-  font-family: ui-monospace, 'Cascadia Code', 'Consolas', monospace;
-  font-size: 13px;
-  line-height: 1.45;
-  resize: vertical;
-}
-.gherkin-editor-textarea:focus {
-  outline: none;
-  border-color: rgba(210, 166, 87, 0.55);
-  box-shadow: 0 0 0 1px rgba(210, 166, 87, 0.2);
-}
-.gherkin-editor-textarea:disabled {
-  opacity: 0.55;
-}
-.gherkin-editor-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-}
-.gherkin-editor-feedback {
-  font-size: 0.9rem;
-  min-height: 1.2em;
-}
-.gherkin-editor-feedback.error-text {
-  white-space: pre-wrap;
-  max-height: min(40vh, 320px);
-  overflow-y: auto;
-}
-
 .feature-tab-content .scenario-card.passed { border-left: 3px solid #27ae60; }
 .feature-tab-content .scenario-card.failed { border-left: 3px solid #D73A49; }
 

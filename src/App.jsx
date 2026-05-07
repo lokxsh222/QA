@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import './styles/App.css';
 import './styles/Charts.css';
@@ -19,8 +19,6 @@ import {
   aggregateScenarioStats,
   mergeTestExecutionIntoHierarchy,
 } from './utils/behaveReport';
-import { parseGherkin } from './utils/parseGherkin';
-import { applyFeatureSaveToHierarchy, flattenFeaturesFromHierarchy } from './utils/hierarchyFeatureSave';
 import { buildPipelineStepsForUi } from './utils/orchestrationProgress';
 
 // Helper to call the /api/xray/upload endpoint
@@ -76,6 +74,93 @@ function buildUserTextFromItem(item) {
   if (item.acceptance_criteria) parts.push(`Acceptance criteria:\n${item.acceptance_criteria}`);
   if (parts.length === 0) return `Story: ${item.jira_story_id || item.key || 'unnamed'}`;
   return parts.join('\n\n');
+}
+
+function parseGherkin(content) {
+  const lines = content.split('\n');
+  const features = [];
+  let currentFeature = null;
+  let currentScenario = null;
+  let lastStep = null;
+  let insideTable = false;
+  let currentTable = [];
+  let insideDocstring = false;
+  let docstringDelimiter = null;
+  let docstringLines = [];
+
+  lines.forEach((line) => {
+    const trimmed = line.trim();
+    // If we're inside a docstring, collect lines until closing delimiter
+    if (insideDocstring) {
+      if (trimmed === docstringDelimiter) {
+        if (lastStep) {
+          lastStep.docstring = docstringLines.join('\n').trim();
+        }
+        insideDocstring = false;
+        docstringDelimiter = null;
+        docstringLines = [];
+      } else {
+        docstringLines.push(line);
+      }
+      return;
+    }
+    // Check for opening docstring (""" or ''') - must follow a step
+    if (lastStep && (trimmed === '"""' || trimmed === "'''")) {
+      insideDocstring = true;
+      docstringDelimiter = trimmed;
+      docstringLines = [];
+      return;
+    }
+    if (trimmed.startsWith('Feature:')) {
+      currentFeature = {
+        name: trimmed.replace('Feature:', '').trim(),
+        scenarios: []
+      };
+      features.push(currentFeature);
+      currentScenario = null;
+      lastStep = null;
+      insideTable = false;
+      currentTable = [];
+      return;
+    }
+    if (trimmed.startsWith('Scenario:') || trimmed.startsWith('Scenario Outline:')) {
+      if (!currentFeature) return;
+      currentScenario = {
+        name: trimmed.replace('Scenario:', '').replace('Scenario Outline:', '').trim(),
+        steps: []
+      };
+      currentFeature.scenarios.push(currentScenario);
+      lastStep = null;
+      insideTable = false;
+      currentTable = [];
+      return;
+    }
+    if (/^(Given|When|Then|And|But)\b/.test(trimmed)) {
+      if (currentScenario) {
+        const stepObj = { text: trimmed };
+        currentScenario.steps.push(stepObj);
+        lastStep = stepObj;
+      }
+      insideTable = false;
+      currentTable = [];
+    }
+    // Attach table to previous step if present
+    if (/^\|.*\|$/.test(trimmed)) {
+      insideTable = true;
+      currentTable.push(trimmed);
+      if (lastStep) {
+        lastStep.table = currentTable.slice();
+      }
+      return;
+    }
+    // End table block if we hit a blank line or a new scenario
+    if (insideTable && trimmed === '') {
+      insideTable = false;
+      currentTable = [];
+    }
+  });
+
+  return features;
 }
 
 function App() {
@@ -181,14 +266,6 @@ function App() {
     const key = (jiraIssueKey || '').trim();
     return key || 'default_story';
   }, [jiraIssueKey]);
-
-  const handleFeatureContentSaved = useCallback((storyKey, resolvedFileName, content) => {
-    setBulkHierarchy((prev) => {
-      const next = applyFeatureSaveToHierarchy(prev, storyKey, resolvedFileName, content, parseGherkin);
-      setFeatures(flattenFeaturesFromHierarchy(next));
-      return next;
-    });
-  }, []);
 
   useEffect(() => {
     return () => {
@@ -1153,7 +1230,6 @@ function App() {
                 canDownloadReport={canDownloadReport}
                 sessionId={sessionId}
                 storyId={storyId}
-                onFeatureContentSaved={handleFeatureContentSaved}
                 showActions={false}
               />
             </motion.div>
