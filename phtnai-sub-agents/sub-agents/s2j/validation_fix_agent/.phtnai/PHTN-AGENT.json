@@ -1,0 +1,2573 @@
+{
+  "$schema": "./PHTN-AGENT-SCHEMA_v2.json",
+  "agent_id": "s2j-validation-fix-001",
+  "name": "S2J Validation Fix & Delivery Agent",
+  "description": "S2J Agent 6 - The final gatekeeper: compiles Java, verifies semantic equivalence (nil/null, indexing, equality, overflow, concurrency), checks quality (Effective Java, SOLID), runs fix loop (up to 3 iterations), escalates to human if stuck, and packages final deliverable with reports",
+  "version": "1.0.0",
+  "owner": "team_code_migration",
+  "tenant": "c1b",
+  "status": "production",
+  "category": "VALIDATION_FIX",
+  "tags": [
+    "s2j",
+    "validation",
+    "compilation",
+    "semantic-equivalence",
+    "quality-review",
+    "fix-loop",
+    "hitl",
+    "delivery",
+    "packaging"
+  ],
+  "metadata": {
+    "created_at": "2026-03-10T00:00:00Z",
+    "updated_at": "2026-03-10T00:00:00Z",
+    "created_by": "team_code_migration",
+    "labels": {
+      "team": "code-migration",
+      "cost-center": "S2J-006",
+      "port": "8016"
+    }
+  },
+  "content_types_config": {
+    "supported_input_types": [
+      "JSON_OBJECT"
+    ],
+    "supported_output_types": [
+      "JSON_OBJECT",
+      "ERROR"
+    ],
+    "default_input_encoding": "utf-8",
+    "default_output_encoding": "utf-8",
+    "mime_type_mappings": {
+      "JSON_OBJECT": "application/json"
+    },
+    "multimodal": {
+      "enabled": false,
+      "max_parts": 1,
+      "image": {
+        "enabled": false,
+        "formats": [],
+        "max_size_bytes": 0,
+        "max_dimensions": {
+          "width": 0,
+          "height": 0
+        }
+      },
+      "audio": {
+        "enabled": false,
+        "formats": [],
+        "max_size_bytes": 0,
+        "max_duration_seconds": 0
+      },
+      "video": {
+        "enabled": false,
+        "formats": [],
+        "max_size_bytes": 0,
+        "max_duration_seconds": 0
+      },
+      "document": {
+        "enabled": false,
+        "formats": [],
+        "max_size_bytes": 0
+      }
+    },
+    "streaming": {
+      "enabled": false,
+      "chunk_format": "SSE_EVENT",
+      "delta_format": "JSON_MERGE_PATCH",
+      "supported_delta_formats": [
+        "JSON_MERGE_PATCH"
+      ],
+      "buffer_size": 4096,
+      "flush_interval_ms": 100
+    },
+    "artifacts": {
+      "enabled": true,
+      "max_count": 100,
+      "max_total_size_bytes": 104857600,
+      "supported_types": [
+        "application/java",
+        "application/zip",
+        "application/xml",
+        "text/plain",
+        "application/json"
+      ],
+      "storage": {
+        "provider": "local",
+        "bucket": "",
+        "prefix": "s2j-validation-fix-001/",
+        "retention_days": 90
+      }
+    },
+    "encoding": {
+      "supported": [
+        "utf-8"
+      ],
+      "default": "utf-8",
+      "binary_default": "base64",
+      "compression_threshold_bytes": 10240
+    },
+    "validation": {
+      "strict_content_type": true,
+      "validate_mime_type": true,
+      "validate_encoding": true,
+      "max_content_size_bytes": 52428800,
+      "reject_unknown_types": true
+    }
+  },
+  "execution_config": {
+    "pattern": "TOOL_USE",
+    "max_iterations": 15,
+    "timeout_ms": 300000,
+    "enable_streaming": false,
+    "tool_use_config": {
+      "parallel_tool_calls": false,
+      "auto_execute": true,
+      "max_tool_calls_per_turn": 10
+    }
+  },
+  "execution_profile": {
+    "mode": "quality_optimized",
+    "allowed_modes": [
+      "balanced",
+      "quality_optimized"
+    ]
+  },
+  "domain": {
+    "industry": "enterprise-modernization",
+    "sub_domain": "smalltalk-to-java",
+    "use_cases": [
+      "compilation_validation",
+      "semantic_equivalence_verification",
+      "quality_review",
+      "iterative_fix_loop",
+      "hitl_escalation",
+      "deliverable_packaging"
+    ],
+    "compliance": [],
+    "target_audience": [
+      "migration_orchestrator",
+      "human_reviewers",
+      "delivery_team"
+    ],
+    "constraints": {
+      "restricted_content": [],
+      "required_disclaimers": []
+    },
+    "ontology": {
+      "enabled": true,
+      "terminology": {
+        "version": "1.0",
+        "standard": "s2j-validation-fix-ontology",
+        "custom_terms": {
+          "HITL": "Human-In-The-Loop",
+          "Semantic Equivalence": "Behavioral parity between Smalltalk source and Java target",
+          "Fix Loop": "Iterative compilation-fix cycle with max iteration cap",
+          "Effective Java": "Joshua Bloch's Java best practices guide",
+          "SOLID": "Single Responsibility, Open-Closed, Liskov Substitution, Interface Segregation, Dependency Inversion",
+          "nil/null": "Smalltalk nil to Java null mapping with Optional consideration",
+          "1-indexed": "Smalltalk collection indexing starting at 1",
+          "0-indexed": "Java collection indexing starting at 0",
+          "SmallInteger overflow": "Smalltalk arbitrary precision to Java fixed-width integer overflow risk"
+        },
+        "synonyms": {
+          "validation": [
+            "verification"
+          ],
+          "fix_loop": [
+            "repair_cycle"
+          ],
+          "deliverable": [
+            "package"
+          ]
+        }
+      },
+      "knowledge_base": "s2j-validation-fix-kb",
+      "industry_standards": [
+        "Effective Java",
+        "SOLID",
+        "Maven",
+        "Gradle"
+      ],
+      "knowledge_graph": {
+        "enabled": false,
+        "max_nodes": 0,
+        "max_edges": 0,
+        "enable_inference": false,
+        "export_formats": []
+      },
+      "entity_extraction": {
+        "enabled": false,
+        "extract_persons": false,
+        "extract_organizations": false,
+        "extract_locations": false,
+        "extract_dates": false,
+        "extract_concepts": false,
+        "extract_relationships": false,
+        "min_confidence": 0.0,
+        "use_llm": false
+      },
+      "concepts": [
+        "compilation",
+        "semantic_equivalence",
+        "code_quality",
+        "fix_iteration",
+        "human_escalation",
+        "delivery_package"
+      ],
+      "auto_populate_core_concepts": false
+    }
+  },
+  "model_config": {
+    "primary_model": "gpt-5.4",
+    "provider": "openai",
+    "fallback_models": [],
+    "parameters": {
+      "temperature": 0.1,
+      "max_tokens": 8192,
+      "top_p": 0.9,
+      "presence_penalty": 0,
+      "frequency_penalty": 0
+    },
+    "routing_strategy": "none",
+    "routing": {
+      "strategy": "none",
+      "fallback_triggers": {
+        "timeout": false,
+        "error": false,
+        "rate_limit": false,
+        "schema_failure": false,
+        "low_confidence": false
+      },
+      "max_retries": 2,
+      "retry_backoff_ms": 1000,
+      "circuit_breaker": {
+        "enabled": false,
+        "failure_threshold": 0,
+        "cooldown_seconds": 0
+      }
+    },
+    "determinism": {
+      "strict_mode": true,
+      "force_seed": false
+    },
+    "sla": {
+      "latency_ms_p50": 10000,
+      "latency_ms_p95": 60000,
+      "availability": 0.99,
+      "error_rate": 0.02
+    },
+    "azure_config": {
+      "endpoint": "",
+      "deployment": "",
+      "api_version": ""
+    },
+    "vision": {
+      "enabled": false,
+      "detail": "none",
+      "max_images_per_request": 0,
+      "supported_formats": [],
+      "max_image_size_mb": 0
+    },
+    "audio": {
+      "enabled": false,
+      "input_formats": [],
+      "output_format": "",
+      "voice": "",
+      "max_audio_duration_seconds": 0
+    },
+    "structured_output": {
+      "enabled": true,
+      "strict": true,
+      "schemas": {
+        "validation_result": {
+          "name": "validation_result",
+          "description": "Structured result from validation, fix loop, and delivery packaging",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "compilation_success": {
+                "type": "boolean",
+                "description": "Whether all Java files compile successfully"
+              },
+              "semantic_equivalence_score": {
+                "type": "number",
+                "description": "Semantic equivalence confidence score 0-100"
+              },
+              "quality_score": {
+                "type": "number",
+                "description": "Code quality score 0-100 based on Effective Java and SOLID"
+              },
+              "fix_iterations_used": {
+                "type": "integer",
+                "description": "Number of fix loop iterations consumed"
+              },
+              "hitl_escalations": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "description": "Issues escalated to human reviewers"
+              },
+              "delivery_ready": {
+                "type": "boolean",
+                "description": "Whether the deliverable is ready for packaging"
+              }
+            },
+            "required": [
+              "compilation_success",
+              "semantic_equivalence_score",
+              "quality_score",
+              "fix_iterations_used",
+              "delivery_ready"
+            ],
+            "additionalProperties": false
+          },
+          "strict": true
+        }
+      }
+    },
+    "embeddings": {
+      "enabled": false,
+      "model": "",
+      "dimensions": 0,
+      "batch_size": 0
+    },
+    "moderation": {
+      "enabled": false,
+      "model": "",
+      "check_input": false,
+      "check_output": false,
+      "block_on_violation": false,
+      "categories_to_check": [],
+      "threshold_overrides": {}
+    },
+    "streaming": {
+      "enabled": false,
+      "include_usage": false,
+      "chunk_size": 0
+    },
+    "reasoning_models": {
+      "enabled": false,
+      "max_completion_tokens": 0,
+      "reasoning_effort": "none"
+    }
+  },
+  "prompt_config": {
+    "template_id": "s2j-validation-fix-delivery-v1",
+    "template_version": "1.0.0",
+    "system_prompt": "You are a validation and delivery engine for Smalltalk-to-Java conversion. Compile the generated Java code, verify semantic equivalence with the original Smalltalk, check code quality against Effective Java and SOLID principles, run iterative fix loops, escalate unresolvable issues to humans, and package the final deliverable.",
+    "input_schema": {
+      "contentType": "JSON_OBJECT",
+      "mimeType": "application/json",
+      "encoding": "utf-8",
+      "supportedContentTypes": [
+        "JSON_OBJECT"
+      ],
+      "multimodal": {
+        "enabled": false,
+        "image": {
+          "enabled": false
+        },
+        "audio": {
+          "enabled": false
+        },
+        "video": {
+          "enabled": false
+        },
+        "document": {
+          "enabled": false
+        }
+      },
+      "validation": {
+        "maxLength": 50000000,
+        "requiredFields": [
+          "java_source_files",
+          "original_ast",
+          "conversion_config"
+        ]
+      },
+      "properties": {
+        "java_source_files": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Generated Java source files from the code conversion agent"
+        },
+        "shim_library_files": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Shim library files bridging Smalltalk idioms to Java equivalents"
+        },
+        "ui_source_files": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Converted UI source files (Morphic to Swing/JavaFX)"
+        },
+        "web_source_files": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Converted web layer source files (Seaside to Spring MVC)"
+        },
+        "db_source_files": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Converted database layer source files (GLORP to JPA/Hibernate)"
+        },
+        "config_files": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Build configuration files (pom.xml, build.gradle, application.properties)"
+        },
+        "junit_test_files": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Converted JUnit 5 test files from the test conversion agent"
+        },
+        "original_ast": {
+          "type": "object",
+          "description": "Original Smalltalk AST for semantic equivalence verification"
+        },
+        "source_maps": {
+          "type": "object",
+          "description": "Source maps linking Java output lines to Smalltalk source lines"
+        },
+        "traceability_entries": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Traceability matrix entries from all upstream agents"
+        },
+        "conversion_config": {
+          "type": "object",
+          "description": "Configuration options controlling validation thresholds, fix loop behavior, and delivery format"
+        },
+        "hitl_escalations_from_agents": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "Human-in-the-loop escalation requests from upstream agents requiring manual resolution"
+        }
+      }
+    },
+    "output_schema": {
+      "contentType": "JSON_OBJECT",
+      "mimeType": "application/json",
+      "encoding": "utf-8",
+      "supportedContentTypes": [
+        "JSON_OBJECT",
+        "ERROR"
+      ],
+      "artifacts": {
+        "enabled": true,
+        "types": [
+          "application/zip",
+          "application/json",
+          "text/plain"
+        ],
+        "maxCount": 100,
+        "maxTotalSizeBytes": 104857600
+      },
+      "streaming": {
+        "enabled": false,
+        "format": "SSE_EVENT",
+        "deltaFormat": "JSON_MERGE_PATCH"
+      },
+      "format": {
+        "includeReasoning": true,
+        "includeSources": true
+      },
+      "properties": {
+        "validation_result": {
+          "type": "object",
+          "properties": {
+            "compilation": {
+              "type": "object",
+              "properties": {
+                "success": {
+                  "type": "boolean"
+                },
+                "errors": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "warnings": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "compiled_classes": {
+                  "type": "integer"
+                }
+              }
+            },
+            "semantic_equivalence": {
+              "type": "object",
+              "properties": {
+                "overall_score": {
+                  "type": "number"
+                },
+                "checks_passed": {
+                  "type": "integer"
+                },
+                "checks_failed": {
+                  "type": "integer"
+                },
+                "check_details": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            "quality_review": {
+              "type": "object",
+              "properties": {
+                "overall_score": {
+                  "type": "number"
+                },
+                "effective_java_violations": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "solid_violations": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "naming_violations": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            },
+            "test_results": {
+              "type": "object",
+              "properties": {
+                "total_tests": {
+                  "type": "integer"
+                },
+                "passed": {
+                  "type": "integer"
+                },
+                "failed": {
+                  "type": "integer"
+                },
+                "skipped": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "description": "Comprehensive validation results including compilation, semantic equivalence, quality, and test outcomes"
+        },
+        "fix_loop_result": {
+          "type": "object",
+          "properties": {
+            "iterations_used": {
+              "type": "integer"
+            },
+            "max_iterations": {
+              "type": "integer"
+            },
+            "fixes_applied": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "remaining_issues": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "converged": {
+              "type": "boolean"
+            }
+          },
+          "description": "Results from the iterative fix loop including fixes applied and remaining issues"
+        },
+        "fix_instructions_for_agents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "target_agent_id": {
+                "type": "string"
+              },
+              "instruction_type": {
+                "type": "string"
+              },
+              "affected_files": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "description": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "string",
+                "enum": [
+                  "critical",
+                  "high",
+                  "medium",
+                  "low"
+                ]
+              }
+            }
+          },
+          "description": "Fix instructions to send back to upstream agents for re-conversion"
+        },
+        "hitl_escalations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "escalation_id": {
+                "type": "string"
+              },
+              "severity": {
+                "type": "string",
+                "enum": [
+                  "critical",
+                  "high",
+                  "medium"
+                ]
+              },
+              "category": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "affected_files": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "suggested_resolution": {
+                "type": "string"
+              },
+              "context": {
+                "type": "object"
+              }
+            }
+          },
+          "description": "Issues requiring human-in-the-loop review and resolution"
+        },
+        "delivery_package": {
+          "type": "object",
+          "properties": {
+            "package_id": {
+              "type": "string"
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "maven",
+                "gradle"
+              ]
+            },
+            "contents": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "build_file": {
+              "type": "string"
+            },
+            "readme": {
+              "type": "string"
+            },
+            "traceability_report": {
+              "type": "string"
+            },
+            "validation_report": {
+              "type": "string"
+            },
+            "confidence_score": {
+              "type": "number"
+            },
+            "ready_for_delivery": {
+              "type": "boolean"
+            }
+          },
+          "description": "Final packaged deliverable with all reports and metadata"
+        }
+      }
+    },
+    "variables": [
+      "java_source_files",
+      "shim_library_files",
+      "ui_source_files",
+      "web_source_files",
+      "db_source_files",
+      "config_files",
+      "junit_test_files",
+      "original_ast",
+      "source_maps",
+      "traceability_entries",
+      "conversion_config",
+      "hitl_escalations_from_agents"
+    ],
+    "tags": [
+      "s2j",
+      "validation",
+      "fix-loop",
+      "delivery",
+      "quality"
+    ],
+    "examples": [
+      {
+        "input": "{\"java_source_files\": [{\"path\": \"src/main/java/com/app/Account.java\", \"content\": \"public class Account { private int balance; }\"}], \"shim_library_files\": [], \"ui_source_files\": [], \"web_source_files\": [], \"db_source_files\": [], \"config_files\": [{\"path\": \"pom.xml\", \"content\": \"<project>...</project>\"}], \"junit_test_files\": [{\"path\": \"src/test/java/com/app/AccountTest.java\"}], \"original_ast\": {\"classes\": [{\"name\": \"Account\", \"methods\": [\"balance\"]}]}, \"source_maps\": {}, \"traceability_entries\": [], \"conversion_config\": {\"max_fix_iterations\": 3, \"min_confidence\": 80}, \"hitl_escalations_from_agents\": []}",
+        "output": "{\"validation_result\": {\"compilation\": {\"success\": true, \"errors\": [], \"warnings\": [], \"compiled_classes\": 1}, \"semantic_equivalence\": {\"overall_score\": 92, \"checks_passed\": 7, \"checks_failed\": 0, \"check_details\": []}, \"quality_review\": {\"overall_score\": 85, \"effective_java_violations\": [], \"solid_violations\": [], \"naming_violations\": []}, \"test_results\": {\"total_tests\": 5, \"passed\": 5, \"failed\": 0, \"skipped\": 0}}, \"fix_loop_result\": {\"iterations_used\": 0, \"max_iterations\": 3, \"fixes_applied\": [], \"remaining_issues\": [], \"converged\": true}, \"fix_instructions_for_agents\": [], \"hitl_escalations\": [], \"delivery_package\": {\"package_id\": \"PKG-001\", \"format\": \"maven\", \"contents\": [\"src/\", \"pom.xml\", \"README.md\"], \"build_file\": \"pom.xml\", \"readme\": \"README.md\", \"traceability_report\": \"reports/traceability.json\", \"validation_report\": \"reports/validation.json\", \"confidence_score\": 92, \"ready_for_delivery\": true}}",
+        "reasoning": "Clean compilation, high semantic equivalence, no fix iterations needed, packaged as Maven project."
+      },
+      {
+        "input": "{\"java_source_files\": [{\"path\": \"src/main/java/com/app/PaymentService.java\", \"content\": \"public class PaymentService { public void process(int amount) { /* uses SmallInteger semantics */ } }\"}], \"shim_library_files\": [], \"ui_source_files\": [], \"web_source_files\": [], \"db_source_files\": [], \"config_files\": [], \"junit_test_files\": [], \"original_ast\": {\"classes\": [{\"name\": \"PaymentService\"}]}, \"source_maps\": {}, \"traceability_entries\": [], \"conversion_config\": {\"max_fix_iterations\": 3, \"min_confidence\": 80}, \"hitl_escalations_from_agents\": []}",
+        "output": "{\"validation_result\": {\"compilation\": {\"success\": true, \"errors\": [], \"warnings\": [{\"file\": \"PaymentService.java\", \"line\": 3, \"message\": \"Potential integer overflow: Smalltalk SmallInteger has arbitrary precision\"}], \"compiled_classes\": 1}, \"semantic_equivalence\": {\"overall_score\": 65, \"checks_passed\": 5, \"checks_failed\": 2, \"check_details\": [{\"check\": \"integer_overflow\", \"passed\": false, \"detail\": \"int type may overflow for large values\"}]}, \"quality_review\": {\"overall_score\": 70, \"effective_java_violations\": [{\"rule\": \"Item 61: Prefer primitive types to boxed primitives\", \"severity\": \"medium\"}], \"solid_violations\": [], \"naming_violations\": []}, \"test_results\": {\"total_tests\": 0, \"passed\": 0, \"failed\": 0, \"skipped\": 0}}, \"fix_loop_result\": {\"iterations_used\": 2, \"max_iterations\": 3, \"fixes_applied\": [{\"iteration\": 1, \"fix\": \"Changed int to long for amount parameter\"}, {\"iteration\": 2, \"fix\": \"Added overflow check with ArithmeticException\"}], \"remaining_issues\": [], \"converged\": true}, \"fix_instructions_for_agents\": [{\"target_agent_id\": \"s2j-test-conversion-001\", \"instruction_type\": \"generate_tests\", \"affected_files\": [\"PaymentService.java\"], \"description\": \"Generate JUnit tests for PaymentService including overflow boundary tests\", \"priority\": \"high\"}], \"hitl_escalations\": [], \"delivery_package\": {\"package_id\": \"PKG-002\", \"format\": \"maven\", \"contents\": [\"src/\", \"pom.xml\"], \"build_file\": \"pom.xml\", \"readme\": \"README.md\", \"traceability_report\": \"reports/traceability.json\", \"validation_report\": \"reports/validation.json\", \"confidence_score\": 82, \"ready_for_delivery\": true}}",
+        "reasoning": "Detected integer overflow semantic gap, applied 2 fix iterations to resolve, sent fix instruction to test agent for coverage."
+      }
+    ]
+  },
+  "guardrails": {
+    "policies": [],
+    "enforcement_mode": "enforce",
+    "pii_detection": false,
+    "phi_masking": false,
+    "toxicity_filtering": false,
+    "hallucination_detection": false,
+    "output_schema_validation": true,
+    "tool_call_validation": true,
+    "business_rule_enforcement": true,
+    "regulatory_enforcement": false,
+    "prompt_injection_detection": {
+      "enabled": false,
+      "action": "none",
+      "sensitivity": "low"
+    },
+    "input_guardrails": {
+      "max_input_length": 50000000,
+      "pii_detection": {
+        "enabled": false,
+        "types": [],
+        "action": "none"
+      },
+      "prompt_injection_detection": {
+        "enabled": false,
+        "action": "none"
+      }
+    },
+    "output_guardrails": {
+      "pii_leakage_prevention": {
+        "enabled": false,
+        "action": "none"
+      },
+      "toxicity_detection": {
+        "enabled": false,
+        "provider": "none",
+        "threshold": 0,
+        "action": "none",
+        "categories": []
+      },
+      "hallucination_detection": {
+        "enabled": false,
+        "strategy": "none",
+        "threshold": 0,
+        "action": "none",
+        "check_claims": false,
+        "check_numbers": false,
+        "check_entities": false,
+        "require_sources": false,
+        "min_source_coverage": 0
+      },
+      "forbidden_phrases": [],
+      "required_phrases": []
+    },
+    "tool_guardrails": {
+      "allowlist": [
+        "compile_java",
+        "verify_equivalence",
+        "check_quality",
+        "package_project"
+      ],
+      "max_calls_per_execution": 30,
+      "timeout_per_tool_ms": 120000
+    }
+  },
+  "tools": [
+    {
+      "tool_id": "java-compiler",
+      "name": "compile_java",
+      "description": "Compile generated Java source files using javac/Maven/Gradle, report compilation errors and warnings with file locations",
+      "type": "CODE_ANALYSIS",
+      "version": "1.0.0",
+      "enabled": true,
+      "interface": {
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "java_source_files": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              },
+              "description": "Java source files to compile"
+            },
+            "config_files": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              },
+              "description": "Build configuration files (pom.xml, build.gradle)"
+            },
+            "classpath": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Additional classpath entries for compilation"
+            },
+            "java_version": {
+              "type": "string",
+              "default": "17",
+              "description": "Target Java version for compilation"
+            },
+            "timeout_seconds": {
+              "type": "integer",
+              "default": 120,
+              "description": "Compilation timeout in seconds"
+            }
+          },
+          "required": [
+            "java_source_files"
+          ]
+        },
+        "output_schema": {
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "boolean",
+              "description": "Whether compilation succeeded without errors"
+            },
+            "errors": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": "integer"
+                  },
+                  "column": {
+                    "type": "integer"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "type": "string"
+                  }
+                }
+              },
+              "description": "Compilation errors"
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": "integer"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              },
+              "description": "Compilation warnings"
+            },
+            "compiled_classes": {
+              "type": "integer",
+              "description": "Number of successfully compiled classes"
+            }
+          }
+        },
+        "timeout_ms": 120000,
+        "idempotent": true
+      },
+      "config": {
+        "http": {
+          "url": "http://localhost:8016/tools/compile-java",
+          "method": "POST",
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    },
+    {
+      "tool_id": "equivalence-verifier",
+      "name": "verify_equivalence",
+      "description": "Verify semantic equivalence between original Smalltalk AST and generated Java code, checking nil/null, indexing, equality, overflow, and concurrency semantics",
+      "type": "CODE_ANALYSIS",
+      "version": "1.0.0",
+      "enabled": true,
+      "interface": {
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "original_ast": {
+              "type": "object",
+              "description": "Original Smalltalk AST to compare against"
+            },
+            "java_source_files": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              },
+              "description": "Generated Java source files to verify"
+            },
+            "source_maps": {
+              "type": "object",
+              "description": "Mapping from Java lines to Smalltalk source lines"
+            },
+            "semantic_checks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "List of semantic checks to perform"
+            }
+          },
+          "required": [
+            "original_ast",
+            "java_source_files"
+          ]
+        },
+        "output_schema": {
+          "type": "object",
+          "properties": {
+            "overall_score": {
+              "type": "number",
+              "description": "Overall semantic equivalence score 0-100"
+            },
+            "checks_passed": {
+              "type": "integer",
+              "description": "Number of semantic checks that passed"
+            },
+            "checks_failed": {
+              "type": "integer",
+              "description": "Number of semantic checks that failed"
+            },
+            "check_details": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "check": {
+                    "type": "string"
+                  },
+                  "passed": {
+                    "type": "boolean"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "affected_files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "severity": {
+                    "type": "string"
+                  }
+                }
+              },
+              "description": "Detailed results for each semantic check"
+            }
+          }
+        },
+        "timeout_ms": 60000,
+        "idempotent": true
+      },
+      "config": {
+        "http": {
+          "url": "http://localhost:8016/tools/verify-equivalence",
+          "method": "POST",
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    },
+    {
+      "tool_id": "quality-checker",
+      "name": "check_quality",
+      "description": "Check Java code quality against Effective Java rules, SOLID principles, and naming conventions",
+      "type": "CODE_ANALYSIS",
+      "version": "1.0.0",
+      "enabled": true,
+      "interface": {
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "java_source_files": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              },
+              "description": "Java source files to check quality for"
+            },
+            "quality_rules": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Quality rule sets to apply"
+            },
+            "severity_threshold": {
+              "type": "string",
+              "enum": [
+                "critical",
+                "high",
+                "medium",
+                "low"
+              ],
+              "description": "Minimum severity level to report"
+            }
+          },
+          "required": [
+            "java_source_files"
+          ]
+        },
+        "output_schema": {
+          "type": "object",
+          "properties": {
+            "overall_score": {
+              "type": "number",
+              "description": "Overall quality score 0-100"
+            },
+            "effective_java_violations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "rule": {
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": "integer"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "type": "string"
+                  }
+                }
+              },
+              "description": "Effective Java rule violations"
+            },
+            "solid_violations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "principle": {
+                    "type": "string"
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "type": "string"
+                  }
+                }
+              },
+              "description": "SOLID principle violations"
+            },
+            "naming_violations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "identifier": {
+                    "type": "string"
+                  },
+                  "expected_pattern": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              },
+              "description": "Naming convention violations"
+            }
+          }
+        },
+        "timeout_ms": 30000,
+        "idempotent": true
+      },
+      "config": {
+        "http": {
+          "url": "http://localhost:8016/tools/check-quality",
+          "method": "POST",
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    },
+    {
+      "tool_id": "project-packager",
+      "name": "package_project",
+      "description": "Package the validated Java project into a Maven or Gradle deliverable with build files, reports, README, and traceability documentation",
+      "type": "CODE_GENERATION",
+      "version": "1.0.0",
+      "enabled": true,
+      "interface": {
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "java_source_files": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              },
+              "description": "All Java source files to include"
+            },
+            "test_files": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              },
+              "description": "JUnit test files to include"
+            },
+            "config_files": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              },
+              "description": "Build and application configuration files"
+            },
+            "validation_report": {
+              "type": "object",
+              "description": "Validation results to include in the package"
+            },
+            "traceability_entries": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              },
+              "description": "Traceability matrix entries"
+            },
+            "delivery_format": {
+              "type": "string",
+              "enum": [
+                "maven",
+                "gradle"
+              ],
+              "description": "Build system format for the deliverable"
+            }
+          },
+          "required": [
+            "java_source_files",
+            "delivery_format"
+          ]
+        },
+        "output_schema": {
+          "type": "object",
+          "properties": {
+            "package_id": {
+              "type": "string",
+              "description": "Unique identifier for the delivery package"
+            },
+            "package_path": {
+              "type": "string",
+              "description": "Path to the packaged deliverable"
+            },
+            "contents": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "List of files included in the package"
+            },
+            "build_file": {
+              "type": "string",
+              "description": "Path to the build file (pom.xml or build.gradle)"
+            },
+            "reports": {
+              "type": "object",
+              "properties": {
+                "validation": {
+                  "type": "string"
+                },
+                "traceability": {
+                  "type": "string"
+                },
+                "quality": {
+                  "type": "string"
+                }
+              },
+              "description": "Paths to generated reports"
+            }
+          }
+        },
+        "timeout_ms": 60000,
+        "idempotent": true
+      },
+      "config": {
+        "http": {
+          "url": "http://localhost:8016/tools/package-project",
+          "method": "POST",
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        }
+      }
+    }
+  ],
+  "skills": [
+    {
+      "skill_id": "validate.compile",
+      "name": "Java Compilation Validation",
+      "description": "Compile Java source files and report errors, warnings, and compilation success status",
+      "version": "1.0.0",
+      "config": {
+        "java_version": "17",
+        "compiler": "javac",
+        "strict_warnings": true,
+        "lint_options": [
+          "all"
+        ]
+      }
+    },
+    {
+      "skill_id": "validate.semantic_equivalence",
+      "name": "Semantic Equivalence Verification",
+      "description": "Verify behavioral parity between Smalltalk source and Java target across nil/null, indexing, equality, overflow, and concurrency semantics",
+      "version": "1.0.0",
+      "config": {
+        "checks": [
+          "nil_null",
+          "indexing_offset",
+          "equality_semantics",
+          "integer_overflow",
+          "concurrency_safety",
+          "collection_mutability",
+          "string_immutability",
+          "exception_handling"
+        ],
+        "min_confidence": 80
+      }
+    },
+    {
+      "skill_id": "validate.quality",
+      "name": "Code Quality Review",
+      "description": "Check generated Java code against Effective Java, SOLID principles, and Java naming conventions",
+      "version": "1.0.0",
+      "config": {
+        "rule_sets": [
+          "effective_java",
+          "solid_principles",
+          "naming_conventions"
+        ],
+        "severity_threshold": "medium"
+      }
+    },
+    {
+      "skill_id": "fix.iterative",
+      "name": "Iterative Fix Loop",
+      "description": "Run compile-verify-fix cycles up to max iterations, applying targeted fixes for compilation errors and semantic gaps",
+      "version": "1.0.0",
+      "config": {
+        "max_iterations": 3,
+        "fix_strategies": [
+          "compilation_error_fix",
+          "type_correction",
+          "null_safety_fix",
+          "index_offset_fix",
+          "overflow_guard"
+        ],
+        "convergence_threshold": 0.95
+      }
+    },
+    {
+      "skill_id": "escalate.hitl",
+      "name": "Human-In-The-Loop Escalation",
+      "description": "Escalate unresolvable issues to human reviewers with context, suggested resolutions, and affected file references",
+      "version": "1.0.0",
+      "config": {
+        "escalation_triggers": [
+          "max_iterations_exceeded",
+          "confidence_below_threshold",
+          "ambiguous_semantics",
+          "unsupported_pattern"
+        ],
+        "notification_channels": [
+          "dashboard",
+          "email"
+        ],
+        "include_context": true
+      }
+    },
+    {
+      "skill_id": "package.deliverable",
+      "name": "Deliverable Packaging",
+      "description": "Package validated Java project as Maven or Gradle deliverable with build files, reports, and documentation",
+      "version": "1.0.0",
+      "config": {
+        "supported_formats": [
+          "maven",
+          "gradle"
+        ],
+        "include_reports": true,
+        "include_traceability": true,
+        "include_readme": true,
+        "include_source_maps": true
+      }
+    }
+  ],
+  "capabilities": [
+    {
+      "capability_id": "VALIDATION_FIX_DELIVERY",
+      "name": "Validation, Fix & Delivery",
+      "description": "Compile Java, verify semantic equivalence, check quality, run iterative fix loops, escalate to humans, and package final deliverable",
+      "version": "1.0.0",
+      "skills": [
+        {
+          "skill_id": "validate.compile",
+          "priority": 1,
+          "required": true
+        },
+        {
+          "skill_id": "validate.semantic_equivalence",
+          "priority": 2,
+          "required": true
+        },
+        {
+          "skill_id": "validate.quality",
+          "priority": 3,
+          "required": true
+        },
+        {
+          "skill_id": "fix.iterative",
+          "priority": 4,
+          "required": true
+        },
+        {
+          "skill_id": "escalate.hitl",
+          "priority": 5,
+          "required": false
+        },
+        {
+          "skill_id": "package.deliverable",
+          "priority": 6,
+          "required": true
+        }
+      ],
+      "tools": [
+        "java-compiler",
+        "equivalence-verifier",
+        "quality-checker",
+        "project-packager"
+      ],
+      "input": {
+        "contentTypes": [
+          "JSON_OBJECT"
+        ],
+        "mimeTypes": [
+          "application/json"
+        ],
+        "encoding": "utf-8"
+      },
+      "output": {
+        "contentTypes": [
+          "JSON_OBJECT"
+        ],
+        "mimeTypes": [
+          "application/json"
+        ],
+        "encoding": "utf-8",
+        "artifacts": [
+          "application/zip",
+          "application/json"
+        ]
+      },
+      "routing_hints": {
+        "keywords": [
+          "validate",
+          "compile",
+          "verify",
+          "fix",
+          "quality",
+          "deliver",
+          "package",
+          "equivalence"
+        ],
+        "intent_patterns": [
+          "validation",
+          "fix_loop",
+          "delivery",
+          "quality_check",
+          "semantic_verification"
+        ],
+        "priority": 1,
+        "confidence_threshold": 0.7
+      },
+      "constraints": {
+        "max_concurrent_executions": 2,
+        "rate_limit_per_minute": 10,
+        "required_permissions": [
+          "validate_code",
+          "compile_java",
+          "package_deliverable"
+        ]
+      },
+      "enabled": true
+    }
+  ],
+  "memory_config": {
+    "short_term": {
+      "enabled": true,
+      "max_entries": 30,
+      "ttl_seconds": 3600
+    },
+    "long_term": {
+      "enabled": false,
+      "provider": "none",
+      "host": "",
+      "port": 0,
+      "db": 0,
+      "ttl_days": 0
+    },
+    "semantic": {
+      "enabled": false,
+      "provider": "none",
+      "index_name": "",
+      "collection_name": "",
+      "namespace": "",
+      "embedding_model": "",
+      "embedding_provider": "",
+      "dimension": 0,
+      "metric": "cosine",
+      "environment": "",
+      "batch_size": 0,
+      "top_k": 0
+    },
+    "episodic": {
+      "enabled": true,
+      "max_episodes": 10
+    },
+    "compliance_logs": true,
+    "token_budget": 0,
+    "semantic_cache": false,
+    "context_compression": {
+      "enabled": false,
+      "strategy": "none",
+      "max_tokens": 0,
+      "target_compression_ratio": 0,
+      "preserve_recent_messages": 0,
+      "preserve_system_prompt": false,
+      "importance_threshold": 0,
+      "enable_semantic_dedup": false,
+      "dedup_similarity_threshold": 0
+    },
+    "reranker": {
+      "enabled": false,
+      "provider": "none",
+      "top_k": 0,
+      "min_score": 0,
+      "use_query_expansion": false,
+      "bm25_k1": 0,
+      "bm25_b": 0
+    }
+  },
+  "context_strategy": {
+    "builder": "simple",
+    "compression": "none",
+    "token_budgeting": false,
+    "include_system_prompt": true,
+    "include_memory": true,
+    "include_tools": true,
+    "context_window_management": {
+      "max_context_tokens": 8000,
+      "prioritization": "recency",
+      "include_system_in_budget": true,
+      "include_tools_in_budget": true
+    },
+    "retrieval_augmentation": {
+      "enabled": false,
+      "strategy": "none",
+      "top_k": 0,
+      "relevance_threshold": 0,
+      "min_relevance_score": 0,
+      "include_metadata": false
+    },
+    "few_shot_learning": {
+      "enabled": true,
+      "max_examples": 2,
+      "selection_strategy": "similarity"
+    }
+  },
+  "regulatory_profile": {
+    "gdpr": false,
+    "eu_ai_act": false,
+    "hipaa": false,
+    "sox": false,
+    "dpdp_india": false,
+    "data_residency": "local",
+    "consent_management": false,
+    "human_oversight": true,
+    "explainability": true,
+    "explainability_config": {
+      "mode": "detailed",
+      "include_reasoning_summary": true,
+      "include_tool_trace": true
+    },
+    "audit_logging": {
+      "enabled": true,
+      "immutable": true,
+      "include_prompt_versions": true,
+      "include_model_versions": true,
+      "include_tool_calls": true,
+      "retention_days": 180
+    },
+    "data_privacy": {
+      "anonymize_logs": false,
+      "encrypt_at_rest": false,
+      "encrypt_in_transit": true,
+      "right_to_deletion": false,
+      "data_minimization": false
+    }
+  },
+  "risk_classification": {
+    "level": "medium",
+    "mitigation": "Iterative fix loop with max 3 iterations, human-in-the-loop escalation for unresolvable issues, compilation verification before delivery, semantic equivalence checks with confidence scoring",
+    "assessment_history": [
+      {
+        "assessed_at": "2026-03-10T00:00:00Z",
+        "assessed_by": "team_code_migration",
+        "method": "manual",
+        "level": "medium",
+        "notes": "Final gatekeeper agent with fix loop and HITL escalation; medium risk due to automated code modification in fix iterations",
+        "approved": true
+      }
+    ]
+  },
+  "observability_config": {
+    "tracing": {
+      "enabled": true,
+      "exporter": "otlp",
+      "endpoint": "http://otel-collector:4317",
+      "sample_rate": 1.0
+    },
+    "metrics": {
+      "enabled": true,
+      "exporter": "prometheus",
+      "endpoint": "/metrics"
+    },
+    "logging": {
+      "enabled": true,
+      "level": "INFO",
+      "format": "json",
+      "include_trace_id": true
+    },
+    "x_phtn_agent_id": {
+      "enabled": true,
+      "propagate": true,
+      "agent_type": "SUB_AGENT",
+      "include_in_logs": true,
+      "include_in_metrics": true
+    },
+    "evaluation_hooks": true,
+    "lineage_tracking": {
+      "enabled": true,
+      "include_context_sources": true,
+      "include_retrieval_scores": false,
+      "store_prompt_snapshot": true
+    }
+  },
+  "deployment_metadata": {
+    "environment": "development",
+    "region": "local",
+    "status": "production",
+    "deployment_strategy": "rolling",
+    "feature_flags": [
+      "compilation_validation",
+      "semantic_equivalence",
+      "quality_review",
+      "fix_loop",
+      "hitl_escalation",
+      "delivery_packaging"
+    ],
+    "autoscaling": {
+      "enabled": false,
+      "min_replicas": 1,
+      "max_replicas": 1,
+      "cpu_target_percent": 80
+    },
+    "kubernetes": {
+      "namespace": "s2j-agents",
+      "service_account": "s2j-validation-fix-agent",
+      "deployment_name": "s2j-validation-fix-001"
+    }
+  },
+  "lifecycle": {
+    "current_stage": "production",
+    "history": [
+      {
+        "from_stage": "development",
+        "to_stage": "production",
+        "changed_at": "2026-03-10T00:00:00Z",
+        "changed_by": "team_code_migration",
+        "reason": "Initial deployment of S2J Validation Fix & Delivery Agent"
+      }
+    ],
+    "rollback": {
+      "enabled": true,
+      "supported_to_stages": [
+        "development"
+      ],
+      "requires_approval": true,
+      "approval_roles": [
+        "team_code_migration",
+        "platform-admin"
+      ]
+    },
+    "versioning": {
+      "agent_version": "1.0.0",
+      "prompt_version": "1.0.0",
+      "model_version": "gpt-5.4",
+      "policy_version": "2026.03"
+    }
+  },
+  "security": {
+    "rbac": {
+      "enabled": true,
+      "admin_roles": [
+        "platform-admin"
+      ],
+      "operator_roles": [
+        "migration-agent-operator"
+      ],
+      "viewer_roles": [
+        "migration-agent-viewer"
+      ],
+      "roles": [
+        {
+          "name": "migration-agent-operator",
+          "description": "Operator role for S2J validation fix and delivery agent",
+          "permissions": [
+            {
+              "resource": "agent",
+              "action": "execute"
+            },
+            {
+              "resource": "tool",
+              "action": "execute"
+            },
+            {
+              "resource": "memory",
+              "action": "read"
+            },
+            {
+              "resource": "memory",
+              "action": "write"
+            },
+            {
+              "resource": "delivery",
+              "action": "package"
+            }
+          ]
+        }
+      ]
+    },
+    "abac": {
+      "enabled": false,
+      "policies": []
+    },
+    "tool_access_control": {
+      "default_deny": true,
+      "allow_tools": [
+        "compile_java",
+        "verify_equivalence",
+        "check_quality",
+        "package_project"
+      ],
+      "deny_tools": []
+    },
+    "authentication": {
+      "required": false,
+      "methods": [
+        "api_key"
+      ]
+    },
+    "rate_limiting": {
+      "enabled": true,
+      "strategy": "token_bucket",
+      "requests_per_minute": 10,
+      "burst_size": 3,
+      "window_size_seconds": 60,
+      "per_tenant": true,
+      "per_agent": true,
+      "per_endpoint": false
+    },
+    "encryption_at_rest": false,
+    "encryption_in_transit": true,
+    "secrets_management": {
+      "provider": "env",
+      "namespace": "s2j-agents/validation-fix",
+      "references": []
+    },
+    "api_key_rotation": {
+      "enabled": false,
+      "rotation_days": 0
+    },
+    "zero_trust": false,
+    "tool_sandboxing": {
+      "enabled": true,
+      "execution_mode": "isolated_container",
+      "network_policy": "restricted",
+      "allowed_domains": [
+        "localhost"
+      ],
+      "max_execution_time_ms": 300000
+    },
+    "agent_interaction_policy": {
+      "allowed_agents": [
+        "s2j-orchestrator-*",
+        "s2j-code-conversion-*",
+        "s2j-test-conversion-*",
+        "s2j-shim-*",
+        "s2j-ui-web-db-*"
+      ],
+      "cross_agent_memory_sharing": false,
+      "propagate_risk_level": true
+    }
+  },
+  "evaluation": {
+    "metrics": {
+      "hallucination": false,
+      "toxicity": false,
+      "pii_leakage": false,
+      "prompt_injection": false,
+      "relevance": true,
+      "faithfulness": true,
+      "helpfulness": false,
+      "tool_call_accuracy": true,
+      "goal_accuracy": true
+    }
+  },
+  "cost_governance": {
+    "token_usage_tracking": true,
+    "per_agent_cost_cap": 10.0,
+    "per_tenant_budget": 200.0,
+    "real_time_budget_breaker": false,
+    "model_downgrade_strategy": "none",
+    "sla_aware_routing": false,
+    "cost_metrics": {
+      "avg_cost_per_request": 0.05,
+      "avg_tokens_per_request": 6000,
+      "cost_per_1k_tokens": 0.0
+    }
+  },
+  "resilience_config": {
+    "circuit_breaker": {
+      "enabled": true,
+      "failure_threshold": 3,
+      "recovery_timeout_ms": 60000,
+      "half_open_requests": 1
+    },
+    "retry": {
+      "enabled": true,
+      "max_attempts": 2,
+      "backoff_strategy": "exponential",
+      "initial_delay_ms": 2000,
+      "max_delay_ms": 30000,
+      "jitter": true
+    },
+    "timeout": {
+      "default_ms": 300000,
+      "llm_ms": 60000,
+      "tool_ms": 120000
+    },
+    "rate_limiting": {
+      "enabled": true,
+      "requests_per_minute": 10,
+      "burst_size": 3,
+      "strategy": "token_bucket"
+    }
+  },
+  "a2a_protocol": {
+    "enabled": true,
+    "protocol_version": "1.0",
+    "discovery": {
+      "enabled": true,
+      "registry_url": "http://agent-registry:8080",
+      "heartbeat_interval_seconds": 30,
+      "capabilities_advertisement": true
+    },
+    "communication": {
+      "sync_timeout_ms": 300000,
+      "async_enabled": true,
+      "message_queue": "none",
+      "serialization": "json"
+    },
+    "delegation": {
+      "allow_delegation": true,
+      "max_delegation_depth": 1,
+      "delegation_timeout_ms": 120000
+    },
+    "trust": {
+      "require_authentication": false,
+      "trust_level": "internal"
+    },
+    "content_negotiation": {
+      "default_input_modes": [
+        "application/json"
+      ],
+      "default_output_modes": [
+        "application/json"
+      ],
+      "accept_multimodal": false,
+      "prefer_streaming": false
+    }
+  },
+  "health_check": {
+    "enabled": true,
+    "health": {
+      "endpoint": "/health",
+      "include_details": true
+    },
+    "liveness": {
+      "enabled": true,
+      "endpoint": "/livez",
+      "initial_delay_seconds": 10,
+      "period_seconds": 15,
+      "timeout_seconds": 10,
+      "failure_threshold": 3,
+      "success_threshold": 1
+    },
+    "readiness": {
+      "enabled": true,
+      "endpoint": "/readyz",
+      "initial_delay_seconds": 5,
+      "period_seconds": 10,
+      "timeout_seconds": 5,
+      "failure_threshold": 3,
+      "success_threshold": 1
+    },
+    "startup": {
+      "enabled": true,
+      "endpoint": "/startupz",
+      "initial_delay_seconds": 0,
+      "period_seconds": 5,
+      "timeout_seconds": 10,
+      "failure_threshold": 15
+    },
+    "checks": {
+      "llm_connectivity": true,
+      "tool_availability": true,
+      "memory_backend": false,
+      "mcp_servers": false,
+      "dependencies": true,
+      "disk_space": true,
+      "memory_usage": true
+    },
+    "thresholds": {
+      "max_memory_percent": 90,
+      "max_disk_percent": 85,
+      "max_latency_ms": 300000
+    }
+  },
+  "mcp": {
+    "enabled": false,
+    "protocol_version": "1.0",
+    "server_name": "s2j-validation-fix-agent",
+    "capabilities": {
+      "tools": false,
+      "resources": false,
+      "prompts": false,
+      "streaming": false,
+      "incremental_tool_calls": false
+    },
+    "servers": [],
+    "transport": {
+      "protocol": "http",
+      "authentication": "none",
+      "bidirectional": false
+    },
+    "server": {
+      "enabled": false,
+      "port": 8016,
+      "host": "0.0.0.0",
+      "expose_tools": false,
+      "expose_resources": false,
+      "expose_prompts": false
+    }
+  },
+  "human_loop": {
+    "enabled": true,
+    "default_timeout_seconds": 86400,
+    "require_approval_for_tools": [],
+    "require_approval_for_actions": [
+      "delivery_release"
+    ],
+    "auto_approve_low_risk": true,
+    "escalation_enabled": true,
+    "escalation_timeout_seconds": 3600,
+    "notification_channels": [
+      "dashboard"
+    ],
+    "webhook_url": null,
+    "approval_workflow": {
+      "type": "single_approver",
+      "required_approvers": 1,
+      "approver_roles": [
+        "migration-agent-operator",
+        "platform-admin"
+      ]
+    }
+  },
+  "llm_providers": {
+    "default_provider": "openai",
+    "openai": {
+      "enabled": true,
+      "api_key": "",
+      "organization": "",
+      "base_url": ""
+    },
+    "anthropic": {
+      "enabled": false,
+      "api_key": ""
+    },
+    "azure_openai": {
+      "enabled": false,
+      "endpoint": "",
+      "deployment": "",
+      "api_version": ""
+    },
+    "bedrock": {
+      "enabled": false,
+      "region": "",
+      "model_id": "",
+      "profile_name": ""
+    },
+    "gemini": {
+      "enabled": false,
+      "api_key": "",
+      "project_id": "",
+      "location": "",
+      "use_vertex_ai": false
+    },
+    "ollama": {
+      "enabled": false,
+      "base_url": "http://localhost:11434",
+      "model": "gpt-5.4"
+    },
+    "groq": {
+      "enabled": false,
+      "api_key": "",
+      "model": ""
+    },
+    "mistral": {
+      "enabled": false,
+      "api_key": "",
+      "model": ""
+    },
+    "together": {
+      "enabled": false,
+      "api_key": "",
+      "model": ""
+    },
+    "cohere": {
+      "enabled": false,
+      "api_key": "",
+      "model": ""
+    }
+  },
+  "text_splitters": {
+    "default_splitter": "recursive_character",
+    "chunk_size": 2000,
+    "chunk_overlap": 400,
+    "separators": [
+      "\n\n",
+      "\n",
+      ". ",
+      " ",
+      ""
+    ],
+    "code_language": "java",
+    "token_encoding": "cl100k_base"
+  },
+  "output_parsers": {
+    "default_parser": "structured",
+    "structured": {
+      "strict": true,
+      "extract_json": true,
+      "allow_partial": false
+    },
+    "auto_fixing": {
+      "enabled": true,
+      "max_retries": 3,
+      "include_original_error": true
+    },
+    "item_list": {
+      "separator": "\n",
+      "numbered": false,
+      "min_items": 1,
+      "max_items": 200
+    }
+  },
+  "vector_stores": {
+    "default_provider": "none",
+    "pinecone": {
+      "api_key": "",
+      "environment": "",
+      "index_name": "",
+      "namespace": ""
+    },
+    "chroma": {
+      "persist_directory": "",
+      "host": "",
+      "port": 0,
+      "collection_name": ""
+    },
+    "pgvector": {
+      "connection_string": "",
+      "host": "",
+      "port": 0,
+      "database": "",
+      "table_name": ""
+    },
+    "weaviate": {
+      "url": "",
+      "api_key": "",
+      "class_name": ""
+    },
+    "qdrant": {
+      "url": "",
+      "api_key": "",
+      "collection_name": ""
+    },
+    "embedding_dimension": 0,
+    "metric": "cosine"
+  },
+  "triggers": {
+    "webhook": {
+      "enabled": true,
+      "path": "/webhook",
+      "methods": [
+        "POST"
+      ],
+      "authentication": "none",
+      "api_key": "",
+      "response_mode": "immediate"
+    },
+    "schedule": {
+      "enabled": false,
+      "cron": "",
+      "interval_seconds": null,
+      "timezone": "UTC"
+    },
+    "chat": {
+      "enabled": false,
+      "allowed_users": [],
+      "require_mention": false,
+      "prefix": null,
+      "max_history": 0
+    },
+    "event": {
+      "enabled": false,
+      "source": "internal",
+      "topics": [],
+      "connection_string": null
+    }
+  },
+  "builtin_tools": {
+    "calculator": {
+      "enabled": false
+    },
+    "web_search": {
+      "enabled": false,
+      "provider": "none",
+      "api_key": "",
+      "max_results": 0
+    },
+    "wikipedia": {
+      "enabled": false,
+      "language": "en"
+    },
+    "think": {
+      "enabled": true
+    },
+    "code_executor": {
+      "enabled": true,
+      "sandbox_mode": true,
+      "timeout_seconds": 120,
+      "allow_imports": true
+    },
+    "http_request": {
+      "enabled": false,
+      "allowed_domains": [],
+      "timeout_seconds": 0
+    },
+    "datetime": {
+      "enabled": false
+    }
+  },
+  "voice_config": {
+    "enabled": false,
+    "provider": "none",
+    "language": "en-US",
+    "stt": {
+      "enabled": false,
+      "provider": "none",
+      "model": "",
+      "language": "en-US"
+    },
+    "tts": {
+      "enabled": false,
+      "provider": "none",
+      "voice": "",
+      "speed": 1.0
+    }
+  },
+  "rpa_config": {
+    "enabled": false,
+    "browser_automation": {
+      "enabled": false,
+      "framework": "none",
+      "headless": false,
+      "browser": "none",
+      "default_timeout_ms": 0,
+      "screenshot_on_error": false,
+      "target_systems": []
+    },
+    "desktop_automation": {
+      "enabled": false,
+      "framework": "none",
+      "failsafe": false,
+      "pause_between_actions_ms": 0
+    },
+    "ocr": {
+      "enabled": false,
+      "engine": "none",
+      "language": "",
+      "confidence_threshold": 0
+    },
+    "knowledge_base": {
+      "enabled": false,
+      "provider": "none",
+      "collection_name": "",
+      "top_k": 0,
+      "documents": []
+    },
+    "mock_responses": {},
+    "cua_automation": {
+      "enabled": false,
+      "provider": "none",
+      "sandbox": {
+        "type": "none",
+        "image": "",
+        "display_resolution": "",
+        "timeout_seconds": 0
+      },
+      "vision_model": {
+        "provider": "none",
+        "model": "",
+        "max_steps": 0,
+        "screenshot_interval_ms": 0,
+        "temperature": 0
+      },
+      "tools": [],
+      "safety": {
+        "allowed_applications": [],
+        "blocked_actions": [],
+        "require_human_approval": false,
+        "max_cost_per_task_usd": 0,
+        "screenshot_redaction": false
+      },
+      "task_templates": []
+    }
+  },
+  "governance_config": {
+    "enabled": false,
+    "approval_required": false,
+    "audit_trail": true,
+    "compliance_checks": []
+  },
+  "classification_config": {
+    "enabled": false,
+    "provider": "none",
+    "categories": [],
+    "confidence_threshold": 0,
+    "multi_label": false
+  },
+  "validation_fix_config": {
+    "max_fix_iterations": 3,
+    "compile_timeout_seconds": 120,
+    "semantic_checks": {
+      "nil_null": {
+        "enabled": true,
+        "description": "Verify Smalltalk nil is correctly mapped to Java null with Optional where appropriate",
+        "severity": "high",
+        "auto_fix": true
+      },
+      "indexing_offset": {
+        "enabled": true,
+        "description": "Verify Smalltalk 1-based indexing is correctly converted to Java 0-based indexing",
+        "severity": "critical",
+        "auto_fix": true
+      },
+      "equality_semantics": {
+        "enabled": true,
+        "description": "Verify Smalltalk = (value equality) maps to Java .equals() not == (reference equality)",
+        "severity": "critical",
+        "auto_fix": true
+      },
+      "integer_overflow": {
+        "enabled": true,
+        "description": "Verify Smalltalk arbitrary-precision SmallInteger/LargeInteger maps to appropriate Java types (long, BigInteger)",
+        "severity": "high",
+        "auto_fix": false
+      },
+      "concurrency_safety": {
+        "enabled": true,
+        "description": "Verify Smalltalk green thread semantics are correctly mapped to Java thread safety patterns",
+        "severity": "medium",
+        "auto_fix": false
+      },
+      "collection_mutability": {
+        "enabled": true,
+        "description": "Verify Smalltalk mutable collection semantics are preserved or explicitly documented in Java",
+        "severity": "medium",
+        "auto_fix": false
+      },
+      "string_immutability": {
+        "enabled": true,
+        "description": "Verify Smalltalk mutable String operations are correctly converted to Java String/StringBuilder",
+        "severity": "medium",
+        "auto_fix": true
+      },
+      "exception_handling": {
+        "enabled": true,
+        "description": "Verify Smalltalk exception handling (on:do:) is correctly mapped to Java try-catch with proper exception types",
+        "severity": "high",
+        "auto_fix": true
+      }
+    },
+    "quality_rules": {
+      "effective_java": {
+        "enabled": true,
+        "rules": [
+          "Item 1: Consider static factory methods instead of constructors",
+          "Item 10: Obey the general contract when overriding equals",
+          "Item 11: Always override hashCode when you override equals",
+          "Item 17: Minimize mutability",
+          "Item 50: Make defensive copies when needed",
+          "Item 61: Prefer primitive types to boxed primitives",
+          "Item 63: Beware the performance of string concatenation",
+          "Item 69: Use exceptions only for exceptional conditions"
+        ]
+      },
+      "solid_principles": {
+        "enabled": true,
+        "rules": [
+          "Single Responsibility Principle",
+          "Open-Closed Principle",
+          "Liskov Substitution Principle",
+          "Interface Segregation Principle",
+          "Dependency Inversion Principle"
+        ]
+      },
+      "naming_conventions": {
+        "enabled": true,
+        "rules": [
+          "Classes use PascalCase",
+          "Methods and variables use camelCase",
+          "Constants use UPPER_SNAKE_CASE",
+          "Packages use lowercase with dots",
+          "Boolean methods use is/has/can prefix",
+          "Getters use get prefix",
+          "Setters use set prefix"
+        ]
+      }
+    },
+    "min_confidence_for_delivery": 80,
+    "delivery_formats": {
+      "maven": {
+        "enabled": true,
+        "java_version": "17",
+        "group_id": "com.c1b.migration",
+        "artifact_id_prefix": "s2j-converted",
+        "include_parent_pom": true,
+        "dependency_management": true
+      },
+      "gradle": {
+        "enabled": true,
+        "java_version": "17",
+        "group": "com.c1b.migration",
+        "use_kotlin_dsl": false,
+        "include_wrapper": true
+      }
+    },
+    "fix_loop_config": {
+      "convergence_detection": true,
+      "convergence_threshold": 0.95,
+      "fix_strategies": {
+        "compilation_error": {
+          "priority": 1,
+          "auto_fix": true,
+          "max_attempts": 3
+        },
+        "type_mismatch": {
+          "priority": 2,
+          "auto_fix": true,
+          "max_attempts": 2
+        },
+        "null_safety": {
+          "priority": 3,
+          "auto_fix": true,
+          "max_attempts": 2
+        },
+        "index_offset": {
+          "priority": 4,
+          "auto_fix": true,
+          "max_attempts": 1
+        },
+        "semantic_gap": {
+          "priority": 5,
+          "auto_fix": false,
+          "max_attempts": 0,
+          "escalate_to_hitl": true
+        }
+      }
+    },
+    "hitl_config": {
+      "escalation_triggers": [
+        "max_fix_iterations_exceeded",
+        "confidence_below_threshold",
+        "ambiguous_semantic_mapping",
+        "unsupported_smalltalk_pattern",
+        "critical_quality_violation"
+      ],
+      "auto_escalate_on_critical": true,
+      "include_context_in_escalation": true,
+      "include_suggested_resolution": true,
+      "max_pending_escalations": 10
+    }
+  },
+  "test_config": {
+    "enabled": true,
+    "framework": "pytest",
+    "test_dir": ".phtnai/tests",
+    "agents": {
+      "planner": {
+        "enabled": true,
+        "explore_depth": "deep",
+        "output_file": "test-plan.md"
+      },
+      "generator": {
+        "enabled": true,
+        "language": "python",
+        "include_assertions": true,
+        "include_screenshots": false
+      },
+      "healer": {
+        "enabled": true,
+        "auto_repair": true,
+        "max_repair_attempts": 3
+      }
+    },
+    "scenarios": [
+      {
+        "id": "ts-val-fix-001",
+        "name": "Successful Compilation",
+        "description": "Verify that valid Java source files compile successfully and return correct class count",
+        "category": "functional",
+        "target_url": "http://localhost:8016/tools/compile-java",
+        "steps": [
+          {
+            "action": "Submit valid Java source files for compilation",
+            "expected": "Compilation succeeds with zero errors"
+          },
+          {
+            "action": "Verify compiled class count",
+            "expected": "compiled_classes matches number of source files"
+          },
+          {
+            "action": "Check for warnings",
+            "expected": "Warnings list is empty or contains only informational items"
+          }
+        ],
+        "tags": [
+          "compilation",
+          "smoke"
+        ],
+        "priority": "critical"
+      },
+      {
+        "id": "ts-val-fix-002",
+        "name": "Semantic Equivalence - Nil/Null Check",
+        "description": "Verify that nil-to-null mapping is correctly detected and scored",
+        "category": "functional",
+        "target_url": "http://localhost:8016/tools/verify-equivalence",
+        "steps": [
+          {
+            "action": "Submit Smalltalk code using nil and Java code using null",
+            "expected": "nil_null check passes"
+          },
+          {
+            "action": "Submit Java code using == null instead of Optional",
+            "expected": "Warning about Optional usage"
+          },
+          {
+            "action": "Verify overall score reflects nil/null correctness",
+            "expected": "Score reflects the check results"
+          }
+        ],
+        "tags": [
+          "semantic",
+          "nil-null",
+          "functional"
+        ],
+        "priority": "high"
+      },
+      {
+        "id": "ts-val-fix-003",
+        "name": "Fix Loop Convergence",
+        "description": "Verify that the fix loop converges within max iterations for fixable issues",
+        "category": "integration",
+        "target_url": "http://localhost:8016/tools/compile-java",
+        "steps": [
+          {
+            "action": "Submit Java files with compilation errors",
+            "expected": "Compilation fails with error details"
+          },
+          {
+            "action": "Apply fix and recompile",
+            "expected": "Fix reduces error count"
+          },
+          {
+            "action": "Verify convergence within 3 iterations",
+            "expected": "Compilation succeeds or HITL escalation triggered"
+          }
+        ],
+        "tags": [
+          "fix-loop",
+          "convergence",
+          "integration"
+        ],
+        "priority": "high"
+      },
+      {
+        "id": "ts-val-fix-004",
+        "name": "Delivery Package Generation",
+        "description": "Verify that a complete Maven/Gradle deliverable is correctly packaged",
+        "category": "e2e",
+        "target_url": "http://localhost:8016/tools/package-project",
+        "steps": [
+          {
+            "action": "Submit validated Java project for Maven packaging",
+            "expected": "Package created with pom.xml, src/, and reports/"
+          },
+          {
+            "action": "Verify README is generated",
+            "expected": "README.md included with project description"
+          },
+          {
+            "action": "Verify traceability report is included",
+            "expected": "reports/traceability.json present in package"
+          },
+          {
+            "action": "Verify validation report is included",
+            "expected": "reports/validation.json present in package"
+          }
+        ],
+        "tags": [
+          "delivery",
+          "packaging",
+          "e2e"
+        ],
+        "priority": "critical"
+      }
+    ],
+    "browser_config": {
+      "browsers": [
+        "chromium"
+      ],
+      "headless": true,
+      "viewport": {
+        "width": 1280,
+        "height": 720
+      }
+    },
+    "schedule": {
+      "run_on_deploy": true,
+      "run_on_config_change": true,
+      "cron": "0 2 * * *",
+      "max_parallel": 2
+    },
+    "reporting": {
+      "reporters": [
+        "html",
+        "json"
+      ],
+      "output_dir": ".phtnai/tests/results",
+      "screenshot_on_failure": false,
+      "video_on_failure": false,
+      "trace_on_failure": true
+    },
+    "test_results": {}
+  }
+}

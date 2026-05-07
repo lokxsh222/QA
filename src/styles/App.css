@@ -1167,3 +1167,72 @@
   border-radius: 0;
 }
 
+.reuse-summary-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0 0 1rem 0;
+  padding: 0.65rem 1rem;
+  border-radius: 8px;
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 0.95rem;
+}
+
+.reuse-summary-banner strong {
+  color: #86efac;
+  font-weight: 600;
+}
+
+.reuse-summary-banner-dismiss {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 0.25rem;
+}
+
+.reuse-summary-banner-dismiss:hover {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.db-reuse-modal .db-reuse-story-list {
+  margin: 0 0 1rem 0;
+  padding-left: 1.25rem;
+  text-align: left;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.db-reuse-modal .db-reuse-story-line {
+  margin-bottom: 0.25rem;
+}
+
+.db-reuse-modal .db-reuse-meta {
+  color: rgba(255, 255, 255, 0.65);
+  font-weight: normal;
+}
+
+.db-reuse-modal .db-reuse-tc-names {
+  margin: 0.35rem 0 0.75rem 1rem;
+  padding-left: 1rem;
+  font-size: 0.9em;
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.db-reuse-modal-actions {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: flex-end;
+}
+
+.modal-message.db-load-hint {
+  font-size: 0.9em;
+  color: rgba(255, 255, 255, 0.65);
+  margin-top: 0.5rem;
+}

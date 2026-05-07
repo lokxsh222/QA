@@ -12,7 +12,9 @@ function GeneratePanel({
   setGenerateStatus,
   handleGenerate,
   handleCancelGenerate,
-  onGenerationComplete
+  onGenerationComplete,
+  handleReuseTestCasesFromDb = () => {},
+  hasStoriesSelected = false,
 }) {
   const [showModal, setShowModal] = useState(false);
 
@@ -105,6 +107,22 @@ function GeneratePanel({
             Generate Tests
           </button>
         </section>
+
+        <section className="buttons-row buttons-row-secondary">
+          <button
+            type="button"
+            className="action-btn gold-btn reuse-tests-btn"
+            onClick={handleReuseTestCasesFromDb}
+            disabled={!hasStoriesSelected}
+            title={
+              !hasStoriesSelected
+                ? 'Select at least one story in the sidebar, then load saved tests from the database'
+                : 'Load .feature files from the database for the selected story (or stories) and open Test Cases'
+            }
+          >
+            Reuse test case
+          </button>
+        </section>
       </div>
 
       {showModal && (
@@ -112,18 +130,34 @@ function GeneratePanel({
           <div className="modal-overlay" role="dialog" aria-modal="true">
             <div className="modal">
               <h3>
-                {generateStatus?.type === 'loading'
-                  ? <span className="gold-text">Generating Tests...</span>
-                  : generateStatus?.type === 'success'
-                    ? <span className="success-text">Generation complete</span>
-                    : 'Generation failed'}
+                {generateStatus?.type === 'loading' ? (
+                  generateStatus?.loadFromDbOnly ? (
+                    <span className="gold-text">
+                      {generateStatus?.message || 'Retrieving data from the DB…'}
+                    </span>
+                  ) : (
+                    <span className="gold-text">Generating Tests...</span>
+                  )
+                ) : generateStatus?.type === 'success' ? (
+                  <span className="success-text">Generation complete</span>
+                ) : (
+                  'Generation failed'
+                )}
               </h3>
               {generateStatus?.type === 'loading' ? (
                 <div className="modal-generate-loading">
-                  <p className="modal-message">
-                    {generateStatus?.message || 'Generation in progress...'}
-                  </p>
-                  <GenerationAnimation steps={generateStatus?.orchestrationSteps} />
+                  {!generateStatus?.loadFromDbOnly ? (
+                    <>
+                      <p className="modal-message">
+                        {generateStatus?.message || 'Generation in progress...'}
+                      </p>
+                      <GenerationAnimation steps={generateStatus?.orchestrationSteps} />
+                    </>
+                  ) : (
+                    <p className="modal-message">
+                      {generateStatus?.message || 'Retrieving data from the DB…'}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <p className="modal-message">
