@@ -1,24 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import FeaturePreview from './FeaturePreview';
 import '../styles/ResultsSection.css';
 import { DownloadIcon } from './Icons';
-import {
-  getBehaveFeatureList,
-  aggregateScenarioStats,
-  filterBehaveFeaturesForEpic,
-} from '../utils/behaveReport';
+import { getBehaveFeatureList, aggregateScenarioStats } from '../utils/behaveReport';
 
-<<<<<<< HEAD
 export default function AdvancedResultsView({ bulkHierarchy = [], stats = {}, reportData = null, onRunStory, sessionId = null, onFeatureContentSaved }){
-=======
-export default function AdvancedResultsView({
-  bulkHierarchy = [],
-  stats = {},
-  reportData = null,
-  onRunStory,
-  onEpicScopeChange,
-}) {
->>>>>>> 859b4c159eef85d231ec355ac1a0e95e10e97a4a
   const [selectedEpicIdx, setSelectedEpicIdx] = useState(0);
   const [selectedStory, setSelectedStory] = useState(null);
   const [query, setQuery] = useState('');
@@ -51,31 +37,8 @@ export default function AdvancedResultsView({
       .filter(e => (e.stories || []).length > 0 || (e.epicId || '').toLowerCase().includes(q) || (e.epicName || '').toLowerCase().includes(q));
   }, [epics, query]);
 
-  // Clamp selected index if filtered list shrinks
-  const safeSelectedIdx = Math.min(selectedEpicIdx, Math.max(0, filteredEpics.length - 1));
-  if (safeSelectedIdx !== selectedEpicIdx) {
-    // defer state update to avoid re-render mid-render
-    setTimeout(() => setSelectedEpicIdx(safeSelectedIdx), 0);
-  }
-  const currentEpic = filteredEpics[safeSelectedIdx] || null;
-
   const featureList = useMemo(() => getBehaveFeatureList(reportData), [reportData]);
-
-  const scopedFeatureList = useMemo(
-    () => filterBehaveFeaturesForEpic(featureList, currentEpic),
-    [featureList, currentEpic]
-  );
-
-  useEffect(() => {
-    if (typeof onEpicScopeChange === 'function') {
-      onEpicScopeChange(currentEpic?.epicId ?? null);
-    }
-  }, [currentEpic?.epicId, onEpicScopeChange]);
-
-  const runStats = useMemo(() => aggregateScenarioStats(scopedFeatureList), [scopedFeatureList]);
-  const sessionRunStats = useMemo(() => aggregateScenarioStats(featureList), [featureList]);
-  const statsAreEpicScoped =
-    featureList.length > 0 && currentEpic && sessionRunStats.total !== runStats.total;
+  const runStats = useMemo(() => aggregateScenarioStats(featureList), [featureList]);
 
   const statsCards = [
     { k: 'total_tests', l: 'Tests', v: runStats.total },
@@ -83,6 +46,14 @@ export default function AdvancedResultsView({
     { k: 'failed', l: 'Failed', v: runStats.failed },
     { k: 'success_rate', l: 'Success %', v: `${runStats.success_rate}%` },
   ];
+
+  // Clamp selected index if filtered list shrinks
+  const safeSelectedIdx = Math.min(selectedEpicIdx, Math.max(0, filteredEpics.length - 1));
+  if (safeSelectedIdx !== selectedEpicIdx) {
+    // defer state update to avoid re-render mid-render
+    setTimeout(() => setSelectedEpicIdx(safeSelectedIdx), 0);
+  }
+  const currentEpic = filteredEpics[safeSelectedIdx] || null;
 
   return (
     <div className="advanced-dashboard">
@@ -95,12 +66,6 @@ export default function AdvancedResultsView({
         ))}
         {featureList.length === 0 && (
           <div className="test-cases-stats-hint">Execute tests to see results</div>
-        )}
-        {statsAreEpicScoped && (
-          <div className="test-cases-stats-hint test-cases-stats-hint-scoped">
-            Totals above include only scenarios from the selected epic ({runStats.total} of {sessionRunStats.total}{' '}
-            in this session run).
-          </div>
         )}
       </div>
 

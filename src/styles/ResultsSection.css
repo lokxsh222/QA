@@ -851,13 +851,6 @@
   text-align: center;
   padding-top: 4px;
 }
-.test-cases-stats-hint-scoped {
-  margin-top: 6px;
-  max-width: 48rem;
-  margin-left: auto;
-  margin-right: auto;
-  line-height: 1.35;
-}
 @media (max-width: 900px) {
   .test-cases-stats-cards { grid-template-columns: repeat(2, 1fr); }
 }
@@ -1228,16 +1221,6 @@
   flex: 0 0 auto;
   width: auto;
   min-width: 140px;
-}
-
-.generate-panel .buttons-row-secondary {
-  margin-top: 4px;
-  justify-content: flex-start;
-}
-
-.generate-panel .reuse-tests-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 /* Section header row used on Test Cases page to align heading and actions */

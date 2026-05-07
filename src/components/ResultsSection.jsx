@@ -158,13 +158,7 @@ function ResultsSection({
               <h3>
                 {modalSource === 'generate'
                   ? generateStatus?.type === 'loading'
-                    ? generateStatus?.loadFromDbOnly
-                      ? (
-                        <span className="gold-text">
-                          {generateStatus?.message || 'Retrieving data from the DB…'}
-                        </span>
-                      )
-                      : <span className="gold-text">Generating Tests...</span>
+                    ? <span className="gold-text">Generating Tests...</span>
                     : generateStatus?.type === 'success'
                       ? <span className="success-text">Generation complete</span>
                       : 'Generation failed'
@@ -182,14 +176,10 @@ function ResultsSection({
               </h3>
               {modalSource === 'generate' && generateStatus?.type === 'loading' ? (
                 <div className="modal-generate-loading">
-                  {!generateStatus?.loadFromDbOnly ? (
-                    <>
-                      <p className="modal-message">
-                        {generateStatus?.message || 'Generation in progress...'}
-                      </p>
-                      <GenerationAnimation steps={generateStatus?.orchestrationSteps} />
-                    </>
-                  ) : null}
+                  <p className="modal-message">
+                    {generateStatus?.message || 'Generation in progress...'}
+                  </p>
+                  <GenerationAnimation steps={generateStatus?.orchestrationSteps} />
                 </div>
               ) : (
                 <p className="modal-message">
