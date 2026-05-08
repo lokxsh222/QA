@@ -3,16 +3,18 @@
  * Status values come from superagent OrchestrationTracker: idle | processing | completed | error | skipped
  */
 
-/** Sequential pipeline order (index 0 → 1 → 2). */
+/** Sequential pipeline order (index 0 → 3). */
 export const QA_PIPELINE_SUBAGENTS = [
   { key: 'qa_endpoint_filtering', label: 'Endpoint filtering' },
   { key: 'qa_test_case_generation', label: 'Test case planning' },
   { key: 'qa_feature_creation', label: 'Feature / BDD generation' },
+  { key: 'qa_coverage_analysis', label: 'Coverage analysis' },
 ];
 
 export const PIPELINE_INDEX_ENDPOINT = 0;
 export const PIPELINE_INDEX_PLANNING = 1;
 export const PIPELINE_INDEX_BDD = 2;
+export const PIPELINE_INDEX_COVERAGE = 3;
 
 /**
  * @param {Record<string, { status?: string }>} agentStatuses
@@ -72,9 +74,7 @@ function mapPayloadToPipelineSteps(payload) {
 }
 
 /**
- * Feature/BDD (last row) must not show a spinner or "done" until test case planning (row 1) is
- * complete — matches the real sequential pipeline and avoids the global tracker showing BDD
- * activity before planning when multiple runs overlap.
+ * Feature/BDD must not show a spinner or "done" until test case planning is complete.
  */
 function gateBddRowUntilPlanningComplete(steps) {
   const planningDone = steps[PIPELINE_INDEX_PLANNING]?.ui === 'completed';
@@ -86,16 +86,27 @@ function gateBddRowUntilPlanningComplete(steps) {
 }
 
 /**
- * Multi-story: after test case planning is complete for the visible tracker state, keep BDD
- * spinning until every browser-side orchestrate call has finished (Promise.all).
- * (`gateBddRowUntilPlanningComplete` already pins BDD to pending until planning completes.)
+ * Coverage row must stay pending until BDD generation has completed (sequential pipeline).
  */
-function applyParallelBatchBddHold(steps, holdParallelBatch) {
+function gateCoverageRowUntilBddComplete(steps) {
+  const bddDone = steps[PIPELINE_INDEX_BDD]?.ui === 'completed';
+  return steps.map((s, i) => {
+    if (i !== PIPELINE_INDEX_COVERAGE) return s;
+    if (bddDone) return s;
+    return { ...s, ui: 'pending', raw: 'awaiting_bdd' };
+  });
+}
+
+/**
+ * Multi-story: after test case planning is complete for the visible tracker state, keep the last
+ * pipeline step spinning until every browser-side orchestrate call has finished (Promise.all).
+ */
+function applyParallelBatchLastStepHold(steps, holdParallelBatch) {
   if (!holdParallelBatch || steps.length === 0) return steps;
   const planningDone = steps[PIPELINE_INDEX_PLANNING]?.ui === 'completed';
   if (!planningDone) return steps;
   return steps.map((s, i) =>
-    i === PIPELINE_INDEX_BDD ? { ...s, ui: 'active', raw: 'waiting_parallel' } : s
+    i === PIPELINE_INDEX_COVERAGE ? { ...s, ui: 'active', raw: 'waiting_parallel' } : s
   );
 }
 
@@ -107,6 +118,7 @@ export function buildPipelineStepsForUi(payload, options = {}) {
   let steps = mapPayloadToPipelineSteps(payload);
   steps = normalizeLoadingStepUi(steps);
   steps = gateBddRowUntilPlanningComplete(steps);
-  steps = applyParallelBatchBddHold(steps, Boolean(options.holdLastStepForParallelBatch));
+  steps = gateCoverageRowUntilBddComplete(steps);
+  steps = applyParallelBatchLastStepHold(steps, Boolean(options.holdLastStepForParallelBatch));
   return steps;
 }

@@ -4,7 +4,6 @@ import FeaturesHierarchy from './FeaturesHierarchy';
 import ResultSummary from './ResultSummary';
 import AdvancedResultsView from './AdvancedResultsView';
 // StoriesTable removed — using nested epics in ResultSummary
-import FeaturePreview from './FeaturePreview';
 import '../styles/ResultsSection.css';
 
 // savePhase drives the Save Details → optional Xray upload flow:
@@ -31,6 +30,8 @@ function TestCasesSection({
   sessionId,
   storyId
   , showActions = true
+  , onEpicScopeChange
+  , onFeatureSaved
 }) {
   // Run Tests modal
   const [showRunModal, setShowRunModal] = useState(false);
@@ -109,13 +110,6 @@ function TestCasesSection({
   const hasResults = hasFlatFeatures || hasHierarchy;
   const canExecuteTests = hasResults;
   const canSaveDetails = reportData !== null || (testOutput && (testOutput.stdout !== '' || testOutput.stderr !== ''));
-
-  // Feature preview state
-  const [selectedStory, setSelectedStory] = useState(null);
-  const handleViewStory = (story) => {
-    setSelectedStory(story || null);
-  };
-  const handleClosePreview = () => setSelectedStory(null);
 
   return (
     <div className="results-section">
@@ -263,11 +257,15 @@ function TestCasesSection({
       ) : (
         <>
           {/* Advanced hierarchical results view */}
-          <AdvancedResultsView stats={stats} bulkHierarchy={bulkHierarchy} reportData={reportData} onRunStory={(s)=>{ /* optional run handler */ setSelectedStory(s); }} />
-
-          {selectedStory && (
-            <FeaturePreview story={selectedStory} onClose={handleClosePreview} reportData={reportData} />
-          )}
+          <AdvancedResultsView
+            stats={stats}
+            bulkHierarchy={bulkHierarchy}
+            reportData={reportData}
+            onRunStory={() => {}}
+            onEpicScopeChange={onEpicScopeChange}
+            sessionId={sessionId}
+            onFeatureSaved={onFeatureSaved}
+          />
 
           {showFeaturesHierarchy && (
             <FeaturesHierarchy

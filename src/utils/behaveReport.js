@@ -33,12 +33,45 @@ export function aggregateScenarioStats(featureList) {
   return { total, passed, failed, success_rate: successRate };
 }
 
-function fileBasenameFromBehaveLocation(location) {
+export function basenameFromBehaveLocation(location) {
   if (!location || typeof location !== 'string') return '';
   const filePart = location.split(':')[0].trim();
   const norm = filePart.replace(/\\/g, '/');
   const parts = norm.split('/');
   return parts[parts.length - 1] || '';
+}
+
+/** Basename of the `.feature` file from a Behave JSON feature object (matches `story.features[].fileName`). */
+export function behaveFeatureLocationBasename(feature) {
+  return basenameFromBehaveLocation(feature?.location);
+}
+
+/** Collect `.feature` basenames from stories under one epic (matches Behave `feature.location` basename). */
+export function collectFeatureBasenamesFromEpic(epic) {
+  if (!epic || !Array.isArray(epic.stories)) return null;
+  const s = new Set();
+  for (const st of epic.stories) {
+    for (const ft of st.features || []) {
+      if (ft?.fileName) s.add(String(ft.fileName));
+    }
+  }
+  return s.size > 0 ? s : null;
+}
+
+/**
+ * Behave JSON features that belong to the given epic (by story feature file names).
+ * If epic is null or has no feature files to match, returns the full list.
+ */
+export function filterBehaveFeaturesForEpic(featureList, epic) {
+  if (!Array.isArray(featureList) || !featureList.length) return [];
+  if (!epic) return featureList;
+  const basenames = collectFeatureBasenamesFromEpic(epic);
+  if (!basenames) return featureList;
+  const scoped = featureList.filter((f) => {
+    const bn = behaveFeatureLocationBasename(f);
+    return bn && basenames.has(bn);
+  });
+  return scoped.length > 0 ? scoped : featureList;
 }
 
 /**
@@ -63,7 +96,7 @@ function perFileScenarioStats(feature) {
     if (st === 'passed') p += 1;
     else if (st === 'failed' || st === 'error') f += 1;
   }
-  const base = fileBasenameFromBehaveLocation(feature.location);
+  const base = basenameFromBehaveLocation(feature.location);
   return { basename: base, passed: p, failed: f, total: t };
 }
 
@@ -132,7 +165,7 @@ export function mergeTestExecutionIntoHierarchy(bulkHierarchy, featureList) {
 export function buildScenarioStatusMapFromReport(featureList) {
   const map = {};
   for (const feature of featureList) {
-    const basename = fileBasenameFromBehaveLocation(feature.location);
+    const basename = basenameFromBehaveLocation(feature.location);
     if (!basename) continue;
     for (const el of feature.elements || []) {
       if (!isScenarioElement(el)) continue;

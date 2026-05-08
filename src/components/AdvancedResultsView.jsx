@@ -1,10 +1,22 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import FeaturePreview from './FeaturePreview';
 import '../styles/ResultsSection.css';
 import { DownloadIcon } from './Icons';
-import { getBehaveFeatureList, aggregateScenarioStats } from '../utils/behaveReport';
+import {
+  getBehaveFeatureList,
+  aggregateScenarioStats,
+  filterBehaveFeaturesForEpic,
+} from '../utils/behaveReport';
 
-export default function AdvancedResultsView({ bulkHierarchy = [], stats = {}, reportData = null, onRunStory }){
+export default function AdvancedResultsView({
+  bulkHierarchy = [],
+  stats = {},
+  reportData = null,
+  onRunStory,
+  onEpicScopeChange,
+  sessionId = null,
+  onFeatureSaved = null,
+}) {
   const [selectedEpicIdx, setSelectedEpicIdx] = useState(0);
   const [selectedStory, setSelectedStory] = useState(null);
   const [query, setQuery] = useState('');
@@ -37,16 +49,6 @@ export default function AdvancedResultsView({ bulkHierarchy = [], stats = {}, re
       .filter(e => (e.stories || []).length > 0 || (e.epicId || '').toLowerCase().includes(q) || (e.epicName || '').toLowerCase().includes(q));
   }, [epics, query]);
 
-  const featureList = useMemo(() => getBehaveFeatureList(reportData), [reportData]);
-  const runStats = useMemo(() => aggregateScenarioStats(featureList), [featureList]);
-
-  const statsCards = [
-    { k: 'total_tests', l: 'Tests', v: runStats.total },
-    { k: 'passed', l: 'Passed', v: runStats.passed },
-    { k: 'failed', l: 'Failed', v: runStats.failed },
-    { k: 'success_rate', l: 'Success %', v: `${runStats.success_rate}%` },
-  ];
-
   // Clamp selected index if filtered list shrinks
   const safeSelectedIdx = Math.min(selectedEpicIdx, Math.max(0, filteredEpics.length - 1));
   if (safeSelectedIdx !== selectedEpicIdx) {
@@ -54,6 +56,31 @@ export default function AdvancedResultsView({ bulkHierarchy = [], stats = {}, re
     setTimeout(() => setSelectedEpicIdx(safeSelectedIdx), 0);
   }
   const currentEpic = filteredEpics[safeSelectedIdx] || null;
+
+  const featureList = useMemo(() => getBehaveFeatureList(reportData), [reportData]);
+
+  const scopedFeatureList = useMemo(
+    () => filterBehaveFeaturesForEpic(featureList, currentEpic),
+    [featureList, currentEpic]
+  );
+
+  useEffect(() => {
+    if (typeof onEpicScopeChange === 'function') {
+      onEpicScopeChange(currentEpic?.epicId ?? null);
+    }
+  }, [currentEpic?.epicId, onEpicScopeChange]);
+
+  const runStats = useMemo(() => aggregateScenarioStats(scopedFeatureList), [scopedFeatureList]);
+  const sessionRunStats = useMemo(() => aggregateScenarioStats(featureList), [featureList]);
+  const statsAreEpicScoped =
+    featureList.length > 0 && currentEpic && sessionRunStats.total !== runStats.total;
+
+  const statsCards = [
+    { k: 'total_tests', l: 'Tests', v: runStats.total },
+    { k: 'passed', l: 'Passed', v: runStats.passed },
+    { k: 'failed', l: 'Failed', v: runStats.failed },
+    { k: 'success_rate', l: 'Success %', v: `${runStats.success_rate}%` },
+  ];
 
   return (
     <div className="advanced-dashboard">
@@ -66,6 +93,12 @@ export default function AdvancedResultsView({ bulkHierarchy = [], stats = {}, re
         ))}
         {featureList.length === 0 && (
           <div className="test-cases-stats-hint">Execute tests to see results</div>
+        )}
+        {statsAreEpicScoped && (
+          <div className="test-cases-stats-hint test-cases-stats-hint-scoped">
+            Totals above include only scenarios from the selected epic ({runStats.total} of {sessionRunStats.total}{' '}
+            in this session run).
+          </div>
         )}
       </div>
 
@@ -138,7 +171,15 @@ export default function AdvancedResultsView({ bulkHierarchy = [], stats = {}, re
         </main>
       </div>
 
-      {selectedStory && <FeaturePreview story={selectedStory} onClose={()=>setSelectedStory(null)} reportData={reportData} />}
+      {selectedStory && (
+        <FeaturePreview
+          story={selectedStory}
+          onClose={() => setSelectedStory(null)}
+          reportData={reportData}
+          sessionId={sessionId}
+          onFeatureSaved={onFeatureSaved}
+        />
+      )}
     </div>
   );
 }

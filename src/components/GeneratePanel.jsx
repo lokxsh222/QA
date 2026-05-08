@@ -1,6 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import ModalPortal from './ModalPortal';
-import GenerationAnimation from './GenerationAnimation';
 import extractEndpointsFromOpenApi from '../utils/extractEndpointsFromOpenApi';
 import '../styles/ResultsSection.css';
 import '../styles/InputSection.css';
@@ -12,38 +11,16 @@ function GeneratePanel({
   setGenerateStatus,
   handleGenerate,
   handleCancelGenerate,
-  onGenerationComplete
+  onGenerationComplete,
+  handleReuseTestCasesFromDb = () => {},
+  hasStoriesSelected = false,
 }) {
-  const [showModal, setShowModal] = useState(false);
-
   // Endpoint discovery state
   const [openApiJson, setOpenApiJson] = useState(null);
   const [endpoints, setEndpoints] = useState([]);
   const [showEndpointsModal, setShowEndpointsModal] = useState(false);
   const [showApiErrorModal, setShowApiErrorModal] = useState(false);
   const [apiErrorMessage, setApiErrorMessage] = useState('');
-
-  useEffect(() => {
-    if (generateStatus && ['loading', 'error', 'success'].includes(generateStatus.type)) {
-      setShowModal(true);
-      return;
-    }
-    setShowModal(false);
-  }, [generateStatus]);
-
-  const handleModalOk = () => {
-    const wasSuccess = generateStatus?.type === 'success';
-    setGenerateStatus(null);
-    setShowModal(false);
-    if (wasSuccess && onGenerationComplete) {
-      onGenerationComplete();
-    }
-  };
-
-  const handleModalCancel = () => {
-    handleCancelGenerate();
-    setShowModal(false);
-  };
 
   const fetchOpenApiJson = async () => {
     if (!testUrl) return null;
@@ -105,48 +82,24 @@ function GeneratePanel({
             Generate Tests
           </button>
         </section>
+
+        <section className="buttons-row buttons-row-secondary">
+          <button
+            type="button"
+            className="action-btn gold-btn reuse-tests-btn"
+            onClick={handleReuseTestCasesFromDb}
+            disabled={!hasStoriesSelected}
+            title={
+              !hasStoriesSelected
+                ? 'Select at least one story in the sidebar, then load saved tests from the database'
+                : 'Load .feature files from the database for the selected story (or stories) and open Test Cases'
+            }
+          >
+            Reuse test case
+          </button>
+        </section>
       </div>
 
-      {showModal && (
-        <ModalPortal>
-          <div className="modal-overlay" role="dialog" aria-modal="true">
-            <div className="modal">
-              <h3>
-                {generateStatus?.type === 'loading'
-                  ? <span className="gold-text">Generating Tests...</span>
-                  : generateStatus?.type === 'success'
-                    ? <span className="success-text">Generation complete</span>
-                    : 'Generation failed'}
-              </h3>
-              {generateStatus?.type === 'loading' ? (
-                <div className="modal-generate-loading">
-                  <p className="modal-message">
-                    {generateStatus?.message || 'Generation in progress...'}
-                  </p>
-                  <GenerationAnimation steps={generateStatus?.orchestrationSteps} />
-                </div>
-              ) : (
-                <p className="modal-message">
-                  {generateStatus?.message || 'Generation in progress...'}
-                </p>
-              )}
-              <div className="modal-buttons">
-                {generateStatus?.type === 'loading' && (
-                  <button className="modal-btn cancel" onClick={handleModalCancel}>Cancel</button>
-                )}
-                {generateStatus?.type !== 'loading' && (
-                  <button
-                    className={generateStatus?.type === 'success' ? 'modal-btn ok gold-btn' : 'modal-btn ok'}
-                    onClick={handleModalOk}
-                  >
-                    {generateStatus?.type === 'success' ? 'Go to Test Cases' : 'OK'}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        </ModalPortal>
-      )}
       {/* OpenAPI error modal */}
       {showApiErrorModal && (
         <ModalPortal>

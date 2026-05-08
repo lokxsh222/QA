@@ -25,6 +25,18 @@ export const DashboardIcon = () => (
   </svg>
 );
 
+/** Sidebar: test design / coverage metrics */
+export const CoverageAnalysisIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" opacity="0.35" />
+    <path d="M9 12l2 2 4-4" />
+    <line x1="4" y1="19" x2="20" y2="19" />
+    <rect x="6" y="14" width="3" height="4" rx="0.5" />
+    <rect x="11" y="10" width="3" height="8" rx="0.5" />
+    <rect x="16" y="6" width="3" height="12" rx="0.5" />
+  </svg>
+);
+
 export const SettingsIcon = () => (
   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <circle cx="12" cy="12" r="3"/>
