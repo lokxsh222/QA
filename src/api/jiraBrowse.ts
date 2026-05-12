@@ -1,0 +1,136 @@
+import { apiUrl } from '@/apiBase';
+
+export interface JiraProjectRow {
+  key: string;
+  name?: string;
+}
+
+export interface JiraEpicRow {
+  key: string;
+  summary: string;
+}
+
+export interface JiraStoryRow {
+  key: string;
+  id?: string;
+  summary?: string;
+  description?: string | null;
+  epic_key?: string | null;
+  status?: string | null;
+  priority?: string | null;
+  labels?: unknown[];
+  assignee?: unknown;
+  reporter?: unknown;
+  created?: string | null;
+  updated?: string | null;
+  issue_type?: string | null;
+  acceptance_criteria?: string | null;
+}
+
+async function jiraFetch(path: string, accessToken: string | null, init: RequestInit = {}): Promise<Response> {
+  const headers: Record<string, string> = {
+    ...(init.headers as Record<string, string> | undefined),
+    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+  };
+  const resp = await fetch(apiUrl(path), { ...init, headers });
+  if (resp.status === 401) {
+    try {
+      window.localStorage.removeItem('jira_access_token');
+    } catch {
+      /* ignore */
+    }
+  }
+  return resp;
+}
+
+export async function fetchJiraProjects(accessToken: string | null): Promise<{
+  projects: JiraProjectRow[];
+  jiraConfigured: boolean;
+}> {
+  const resp = await jiraFetch('/api/jira/projects', accessToken);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error((data as { detail?: string }).detail || 'Failed to load Jira projects');
+  }
+  const projects = Array.isArray((data as { projects?: unknown }).projects)
+    ? ((data as { projects: JiraProjectRow[] }).projects as JiraProjectRow[])
+    : [];
+  return {
+    projects,
+    jiraConfigured: Boolean((data as { jira_configured?: boolean }).jira_configured),
+  };
+}
+
+export async function fetchJiraEpics(projectKey: string, accessToken: string | null): Promise<JiraEpicRow[]> {
+  const resp = await jiraFetch(`/api/jira/projects/${encodeURIComponent(projectKey)}/epics`, accessToken);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error((data as { detail?: string }).detail || 'Failed to load epics');
+  }
+  const epics = (data as { epics?: { key: string; summary?: string }[] }).epics || [];
+  return epics.map((e) => ({ key: e.key, summary: e.summary || e.key }));
+}
+
+export interface JiraActiveSprintRow {
+  id: number;
+  name: string;
+  state?: string | null;
+  board_id: number;
+}
+
+export async function fetchJiraActiveSprints(
+  projectKey: string,
+  accessToken: string | null
+): Promise<{ sprints: JiraActiveSprintRow[]; jiraConfigured: boolean }> {
+  const resp = await jiraFetch(
+    `/api/jira/projects/${encodeURIComponent(projectKey)}/sprints/active`,
+    accessToken
+  );
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error((data as { detail?: string }).detail || 'Failed to load active sprints');
+  }
+  const raw = (data as { sprints?: JiraActiveSprintRow[] }).sprints || [];
+  const sprints = raw.map((s) => ({
+    id: Number(s.id),
+    name: String(s.name ?? ''),
+    state: s.state ?? null,
+    board_id: Number(s.board_id),
+  }));
+  return {
+    sprints,
+    jiraConfigured: Boolean((data as { jira_configured?: boolean }).jira_configured),
+  };
+}
+
+export async function fetchJiraStories(
+  epicKeys: string[],
+  accessToken: string | null,
+  options?: { status?: string; sprintId?: number | null }
+): Promise<JiraStoryRow[]> {
+  const body: Record<string, unknown> = { epic_keys: epicKeys };
+  if (options?.status) body.status = options.status;
+  if (options?.sprintId != null && Number.isFinite(options.sprintId)) {
+    body.sprint_id = options.sprintId;
+  }
+  const resp = await jiraFetch('/api/jira/stories', accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error((data as { detail?: string }).detail || 'Failed to load stories');
+  }
+  const stories = (data as { stories?: JiraStoryRow[] }).stories || [];
+  return stories;
+}
+
+export async function fetchJiraIssue(issueKey: string, accessToken: string | null): Promise<Record<string, unknown>> {
+  const resp = await jiraFetch(`/api/jira/issue/${encodeURIComponent(issueKey)}`, accessToken);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error((data as { detail?: string }).detail || 'Failed to load issue');
+  }
+  return data as Record<string, unknown>;
+}

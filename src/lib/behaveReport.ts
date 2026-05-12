@@ -1,0 +1,183 @@
+/** Behave JSON helpers — ported from QA-Agent-Frontend/src/utils/behaveReport.js */
+
+export function getBehaveFeatureList(reportData: unknown): unknown[] {
+  if (reportData == null) return [];
+  if (Array.isArray(reportData)) return reportData;
+  if (typeof reportData === 'object' && reportData !== null && Array.isArray((reportData as { features?: unknown[] }).features)) {
+    return (reportData as { features: unknown[] }).features;
+  }
+  return [];
+}
+
+function isScenarioElement(el: { type?: string; name?: string } | null): boolean {
+  if (!el) return false;
+  if (el.type === 'background') return false;
+  if (!el.name) return false;
+  if (el.type == null || el.type === '') return true;
+  const t = String(el.type).toLowerCase();
+  return t === 'scenario' || t === 'scenario_outline';
+}
+
+export function aggregateScenarioStats(featureList: unknown[]) {
+  let total = 0;
+  let passed = 0;
+  let failed = 0;
+  for (const feature of featureList) {
+    const f = feature as { elements?: { status?: string; type?: string; name?: string }[] };
+    for (const el of f.elements || []) {
+      if (!isScenarioElement(el)) continue;
+      const st = (el.status || 'unknown').toLowerCase();
+      total += 1;
+      if (st === 'passed') passed += 1;
+      else if (st === 'failed' || st === 'error') failed += 1;
+    }
+  }
+  const successRate = total > 0 ? Math.round((passed / total) * 100) : 0;
+  return { total, passed, failed, success_rate: successRate };
+}
+
+export function basenameFromBehaveLocation(location: string | undefined): string {
+  if (!location || typeof location !== 'string') return '';
+  const filePart = location.split(':')[0].trim();
+  const norm = filePart.replace(/\\/g, '/');
+  const parts = norm.split('/');
+  return parts[parts.length - 1] || '';
+}
+
+export function behaveFeatureLocationBasename(feature: { location?: string }): string {
+  return basenameFromBehaveLocation(feature?.location);
+}
+
+export function collectFeatureBasenamesFromEpic(epic: unknown) {
+  if (!epic || typeof epic !== 'object') return null;
+  const e = epic as { stories?: { features?: { fileName?: string }[] }[] };
+  if (!Array.isArray(e.stories)) return null;
+  const s = new Set<string>();
+  for (const st of e.stories) {
+    for (const ft of st.features || []) {
+      if (ft?.fileName) s.add(String(ft.fileName));
+    }
+  }
+  return s.size > 0 ? s : null;
+}
+
+export function filterBehaveFeaturesForEpic(featureList: unknown[], epic: { stories?: unknown[] } | null) {
+  if (!Array.isArray(featureList) || !featureList.length) return [];
+  if (!epic) return featureList;
+  const basenames = collectFeatureBasenamesFromEpic(epic);
+  if (!basenames) return featureList;
+  const scoped = featureList.filter((f) => {
+    const bn = behaveFeatureLocationBasename(f as { location?: string });
+    return bn && basenames.has(bn);
+  });
+  return scoped.length > 0 ? scoped : featureList;
+}
+
+export function behaveScenarioReportKey(fileBasename: string, scenarioName: string): string {
+  return `${String(fileBasename || '')}\u0000${String(scenarioName || '')}`;
+}
+
+function perFileScenarioStats(feature: { elements?: { status?: string; type?: string; name?: string }[]; location?: string }) {
+  let p = 0;
+  let f = 0;
+  let t = 0;
+  for (const el of feature.elements || []) {
+    if (!isScenarioElement(el)) continue;
+    const st = (el.status || 'unknown').toLowerCase();
+    t += 1;
+    if (st === 'passed') p += 1;
+    else if (st === 'failed' || st === 'error') f += 1;
+  }
+  const base = basenameFromBehaveLocation(feature.location);
+  return { basename: base, passed: p, failed: f, total: t };
+}
+
+export function mergeTestExecutionIntoHierarchy(
+  bulkHierarchy: unknown[],
+  featureList: unknown[]
+): unknown[] {
+  if (!Array.isArray(bulkHierarchy) || bulkHierarchy.length === 0) return bulkHierarchy;
+  if (!Array.isArray(featureList) || featureList.length === 0) {
+    return bulkHierarchy.map((epic) => {
+      const e = epic as { stories?: Record<string, unknown>[] };
+      return {
+        ...e,
+        stories: (e.stories || []).map((s) => {
+          const { testExecution: _t, ...rest } = s;
+          return rest;
+        }),
+      };
+    });
+  }
+
+  const fileMap = new Map<string, { passed: number; failed: number; total: number }>();
+  for (const feature of featureList) {
+    const { basename, passed, failed, total } = perFileScenarioStats(feature as { elements?: never[]; location?: string });
+    if (!basename) continue;
+    const prev = fileMap.get(basename) || { passed: 0, failed: 0, total: 0 };
+    fileMap.set(basename, {
+      passed: prev.passed + passed,
+      failed: prev.failed + failed,
+      total: prev.total + total,
+    });
+  }
+
+  return bulkHierarchy.map((epic) => {
+    const e = epic as {
+      stories?: {
+        features?: { fileName?: string }[];
+        storyId?: string;
+        key?: string;
+        testExecution?: unknown;
+      }[];
+    };
+    return {
+      ...e,
+      stories: (e.stories || []).map((story) => {
+        const fileNames = new Set(
+          (story.features || []).map((ft) => (ft && ft.fileName ? String(ft.fileName) : '')).filter(Boolean)
+        );
+        let tp = 0;
+        let tf = 0;
+        let tt = 0;
+        for (const fn of fileNames) {
+          const s = fileMap.get(fn);
+          if (s) {
+            tp += s.passed;
+            tf += s.failed;
+            tt += s.total;
+          }
+        }
+        if (tt === 0) {
+          return story;
+        }
+        const testExecution = {
+          total: tt,
+          passed: tp,
+          failed: tf,
+          status: tf > 0 ? 'failed' : tp + tf === tt && tt > 0 ? 'passed' : 'unknown',
+        };
+        return { ...story, testExecution };
+      }),
+    };
+  });
+}
+
+export function buildScenarioStatusMapFromReport(featureList: unknown[]) {
+  const map: Record<string, { status: string; steps: unknown[] }> = {};
+  for (const feature of featureList) {
+    const f = feature as { location?: string; elements?: { status?: string; type?: string; name?: string; steps?: unknown[] }[] };
+    const basename = basenameFromBehaveLocation(f.location);
+    if (!basename) continue;
+    for (const el of f.elements || []) {
+      if (!isScenarioElement(el)) continue;
+      const name = el.name;
+      if (!name) continue;
+      map[behaveScenarioReportKey(basename, name)] = {
+        status: (el.status || 'unknown').toLowerCase(),
+        steps: el.steps || [],
+      };
+    }
+  }
+  return map;
+}

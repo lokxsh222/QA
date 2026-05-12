@@ -1,0 +1,51 @@
+import { apiUrl } from '@/apiBase';
+
+export async function uploadXrayReport(opts: {
+  issueId?: string;
+  issueIds?: string[];
+  sessionId: string;
+  accessToken: string | null;
+}): Promise<unknown> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (opts.accessToken) headers.Authorization = `Bearer ${opts.accessToken}`;
+  const resp = await fetch(apiUrl('/api/xray/upload'), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      issue_id: opts.issueId,
+      issue_ids: opts.issueIds,
+      session_id: opts.sessionId,
+    }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as { error?: string; details?: string };
+  if (!resp.ok || data.error) {
+    throw new Error(data?.error || data?.details || 'Xray upload failed');
+  }
+  return data;
+}
+
+export async function uploadQaDataToDatabase(opts: {
+  sessionId: string;
+  accessToken: string | null;
+  issueKey?: string | null;
+  issueKeys?: string[] | null;
+}): Promise<unknown> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (opts.accessToken) headers.Authorization = `Bearer ${opts.accessToken}`;
+  const body: Record<string, unknown> = { session_id: opts.sessionId };
+  if (opts.issueKeys && opts.issueKeys.length > 0) {
+    body.issue_keys = opts.issueKeys;
+  } else if (opts.issueKey) {
+    body.issue_key = opts.issueKey;
+  }
+  const resp = await fetch(apiUrl('/api/qa/upload'), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
+  const data = (await resp.json().catch(() => ({}))) as { detail?: string };
+  if (!resp.ok) {
+    throw new Error(data?.detail || 'Database upload failed');
+  }
+  return data;
+}

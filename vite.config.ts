@@ -1,28 +1,42 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const backendTarget =
   process.env.VITE_PROXY_TARGET ||
   `http://127.0.0.1:${process.env.BACKEND_PORT || '8080'}`;
 
 export default defineConfig({
-  plugins: [react()],
+  // QA stack health checks and docs use http://127.0.0.1:<PORT>/frontend/
   base: '/frontend/',
+  plugins: [react()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, 'src'),
+      '@shared': path.resolve(__dirname, 'shared'),
+    },
+  },
   server: {
-    port: parseInt(process.env.PORT || '3000', 10),
-    strictPort: true,
+    port: parseInt(process.env.PORT || '5173', 10),
+    strictPort: false,
     proxy: {
       '/api': {
         target: backendTarget,
         changeOrigin: true,
+        /** Avoid buffering streamed NDJSON (e.g. run-tests/stream) behind gzip/decode in dev. */
+        configure: (proxy) => {
+          proxy.on('proxyReq', (proxyReq) => {
+            proxyReq.setHeader('Accept-Encoding', 'identity');
+          });
+        },
       },
       '/health': {
         target: backendTarget,
         changeOrigin: true,
       },
     },
-  },
-  build: {
-    outDir: 'build',
   },
 });

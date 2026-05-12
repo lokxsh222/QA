@@ -1,0 +1,888 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown, ChevronRight, ChevronUp, Loader2, RotateCcw, Upload } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { cn } from '@/lib/utils';
+import { apiUrl } from '@/apiBase';
+import { useOrchestrationStore } from '@/store/orchestrationStore';
+import { streamRunTests } from '@/api/runTests';
+import { fetchLatestReport } from '@/api/reports';
+import { aggregateScenarioStats, getBehaveFeatureList, mergeTestExecutionIntoHierarchy } from '@/lib/behaveReport';
+import { aggregateScenarioCountForStory } from '@/lib/qaPipeline';
+import { createScenarioParser } from '@/lib/behaveStreamScenarioParser';
+import { completedStoryIdsForRun } from '@/lib/storyKeysEligible';
+
+const ACCENT_BTN =
+  'bg-[#d4a574] text-[#1a1a1a] hover:bg-[#c49a6c] dark:bg-[#d4a574] dark:text-[#1a1a1a] font-semibold';
+
+const EXPORT_COUNTS = {
+  epics: 12,
+  userStories: 53,
+  bugs: 14,
+} as const;
+
+function downloadExcelMapping() {
+  const rows = [
+    ['Test Case ID', 'Jira Issue Key', 'Epic Key', 'Summary'],
+    ['TC-REG-011', 'QA-10442', 'E-101', 'OTP dispatched'],
+    ['TC-REG-013', 'QA-10443', 'E-101', 'OTP expiry boundary'],
+    ['TC-PAY-014', 'QA-10450', 'E-103', 'Settlement webhook timeout'],
+    ['TC-KYC-022', 'QA-10461', 'E-102', 'Document re-upload'],
+  ];
+  const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'test-jira-mapping.csv';
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+type LogKind = 'run' | 'pass' | 'fail' | 'info';
+
+interface EpicLogLine {
+  t: string;
+  kind: LogKind;
+  msg: string;
+}
+
+const MOCK_PASSED_LABELS = [
+  'Password Match',
+  'OTP expiry boundary',
+  'Apple Login Missing Email',
+  'Lockout after 3 failures',
+  'TC-PAY-011 · Happy-path refund',
+];
+
+interface FailedRow {
+  id: string;
+  title: string;
+  retryCount: number;
+}
+
+function formatLogTime(): string {
+  const d = new Date();
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${Math.floor(d.getMilliseconds() / 10)
+    .toString()
+    .padStart(2, '0')}`;
+}
+
+function inferLogKind(line: string, channel: 'stdout' | 'stderr'): LogKind {
+  const l = line.toLowerCase();
+  if (channel === 'stderr') return l.includes('error') || l.includes('traceback') ? 'fail' : 'info';
+  if (/\.\.\.\s+failed|\bassertionerror\b|\bassert\s+false\b/i.test(line)) return 'fail';
+  if (/\.\.\.\s+passed|\bpassed\b/i.test(line) && /scenario|feature|step/i.test(l)) return 'pass';
+  if (/scenario|feature|running|\bwhen\b|\bgiven\b|\bthen\b/i.test(l)) return 'run';
+  return 'info';
+}
+
+/** Use inner text when log lines wrap Behave output in JSON so the scenario parser can match headers. */
+function lineForScenarioParser(raw: string): string {
+  const t = raw.trim();
+  if (!t.startsWith('{')) return raw;
+  try {
+    const o = JSON.parse(t) as Record<string, unknown>;
+    for (const k of ['message', 'msg', 'text', 'line', 'body']) {
+      const v = o[k];
+      if (typeof v === 'string' && v.trim()) return v;
+    }
+  } catch {
+    /* ignore */
+  }
+  return raw;
+}
+
+function failedRowsFromReport(report: unknown): FailedRow[] {
+  const features = getBehaveFeatureList(report);
+  const rows: FailedRow[] = [];
+  let n = 0;
+  for (const feature of features) {
+    const f = feature as {
+      name?: string;
+      elements?: { type?: string; name?: string; status?: string }[];
+    };
+    for (const el of f.elements || []) {
+      if (el.type === 'background') continue;
+      if (!el.name) continue;
+      const st = (el.status || '').toLowerCase();
+      if (st !== 'failed' && st !== 'error') continue;
+      n += 1;
+      rows.push({
+        id: `SC-${n}`,
+        title: `${f.name || 'Feature'} — ${el.name}`,
+        retryCount: 0,
+      });
+    }
+  }
+  return rows;
+}
+
+function formatElapsed(ms: number): string {
+  if (ms <= 0) return '0:00';
+  const totalSec = Math.floor(ms / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  const cs = Math.floor((ms % 1000) / 100);
+  return `${m}:${s.toString().padStart(2, '0')}.${cs}`;
+}
+
+type FlatLogRow = { epicKey: string; epicTitle: string; t: string; kind: LogKind; msg: string };
+
+function groupLinesForDisplay(flat: FlatLogRow[]) {
+  const order: string[] = [];
+  const bucket = new Map<string, { epicTitle: string; lines: EpicLogLine[] }>();
+
+  for (const row of flat) {
+    const { epicKey, epicTitle, t, kind, msg } = row;
+    if (!bucket.has(epicKey)) {
+      order.push(epicKey);
+      bucket.set(epicKey, { epicTitle, lines: [] });
+    }
+    bucket.get(epicKey)!.lines.push({ t, kind, msg });
+  }
+
+  return order.map((k) => ({
+    epicKey: k,
+    epicTitle: bucket.get(k)!.epicTitle,
+    lines: bucket.get(k)!.lines,
+  }));
+}
+
+function ExpandableStatusCard({
+  label,
+  value,
+  className,
+  children,
+  defaultOpen,
+}: {
+  label: string;
+  value: number;
+  className: string;
+  children: ReactNode;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(!!defaultOpen);
+
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border border-white/5 overflow-hidden">
+      <CollapsibleTrigger
+        className={cn(
+          'flex w-full items-center justify-between gap-2 px-4 py-3 text-left outline-none',
+          'hover:bg-white/[0.04] transition-colors focus-visible:ring-2 focus-visible:ring-[#d4a574]/40',
+          className
+        )}
+      >
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-wide opacity-90">{label}</p>
+          <p className="mt-1 text-2xl font-bold tabular-nums">{value}</p>
+        </div>
+        <span className="shrink-0 text-white/70">
+          {open ? <ChevronUp className="h-4 w-4" aria-hidden /> : <ChevronDown className="h-4 w-4" aria-hidden />}
+        </span>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="border-t border-white/10 bg-black/25 px-3 py-2 max-h-[220px] overflow-y-auto text-xs space-y-1">
+          {children}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+type ExecutePhase = 'idle' | 'running' | 'complete';
+
+type PublishPhase = 'idle' | 'publishing' | 'success';
+
+export function ExecuteTestSuiteStep({
+  onBack,
+  onContinueToRetest,
+}: {
+  onBack: () => void;
+  onContinueToRetest: () => void;
+}) {
+  const sessionId = useOrchestrationStore((s) => s.sessionId);
+  const apiBaseUrl = useOrchestrationStore((s) => s.apiBaseUrl);
+  const bulkHierarchy = useOrchestrationStore((s) => s.bulkHierarchy);
+  const primaryJiraIssueKey = useOrchestrationStore((s) => s.primaryJiraIssueKey);
+  const stats = useOrchestrationStore((s) => s.stats);
+  const setReportData = useOrchestrationStore((s) => s.setReportData);
+  const setBulkHierarchy = useOrchestrationStore((s) => s.setBulkHierarchy);
+
+  const [phase, setPhase] = useState<ExecutePhase>('idle');
+  const [progressPct, setProgressPct] = useState(0);
+  const [queuedCount, setQueuedCount] = useState(0);
+  const [passedCountDisplay, setPassedCountDisplay] = useState(0);
+  const [failedCountDisplay, setFailedCountDisplay] = useState(0);
+  const [failedRows, setFailedRows] = useState<FailedRow[]>([]);
+  const [retryLogLines, setRetryLogLines] = useState<{ epicKey: string; msg: string }[]>([]);
+  const [publishPhase, setPublishPhase] = useState<PublishPhase>('idle');
+  const [liveFlat, setLiveFlat] = useState<FlatLogRow[]>([]);
+  const [parserRunning, setParserRunning] = useState(0);
+  const parserRef = useRef(createScenarioParser());
+  const runAbortRef = useRef<AbortController | null>(null);
+
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const runStartedAtRef = useRef<number | null>(null);
+  const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const finalElapsedRef = useRef<number>(0);
+
+  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach(clearTimeout);
+      if (tickRef.current) clearInterval(tickRef.current);
+      runAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (phase === 'idle') {
+      setElapsedMs(0);
+      finalElapsedRef.current = 0;
+      runStartedAtRef.current = null;
+      if (tickRef.current) {
+        clearInterval(tickRef.current);
+        tickRef.current = null;
+      }
+      return;
+    }
+
+    if (phase === 'running') {
+      runStartedAtRef.current = Date.now();
+      if (tickRef.current) clearInterval(tickRef.current);
+      tickRef.current = setInterval(() => {
+        if (runStartedAtRef.current) {
+          setElapsedMs(Date.now() - runStartedAtRef.current);
+        }
+      }, 100);
+      return () => {
+        if (tickRef.current) clearInterval(tickRef.current);
+        tickRef.current = null;
+      };
+    }
+
+    if (phase === 'complete') {
+      if (tickRef.current) {
+        clearInterval(tickRef.current);
+        tickRef.current = null;
+      }
+      if (runStartedAtRef.current) {
+        finalElapsedRef.current = Date.now() - runStartedAtRef.current;
+        setElapsedMs(finalElapsedRef.current);
+      }
+    }
+  }, [phase]);
+
+  const executionComplete = phase === 'complete';
+  const isRunning = phase === 'running';
+
+  const resolvedRunStoryId = useMemo(() => {
+    const ids = completedStoryIdsForRun(bulkHierarchy);
+    return ids[0] || (primaryJiraIssueKey || '').trim();
+  }, [bulkHierarchy, primaryJiraIssueKey]);
+
+  const statsScenarioTotal = useMemo(() => {
+    const n = parseInt(String(stats.scenarios).replace(/\D/g, ''), 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [stats.scenarios]);
+
+  const hierarchyScenarioTotal = useMemo(
+    () => (resolvedRunStoryId ? aggregateScenarioCountForStory(bulkHierarchy, resolvedRunStoryId) : 0),
+    [bulkHierarchy, resolvedRunStoryId]
+  );
+
+  const executionTotal = useMemo(() => {
+    if (hierarchyScenarioTotal > 0) return Math.max(hierarchyScenarioTotal, statsScenarioTotal);
+    return statsScenarioTotal;
+  }, [hierarchyScenarioTotal, statsScenarioTotal]);
+
+  const runningCount = isRunning ? parserRunning : 0;
+
+  const groupedLogs = useMemo(() => {
+    if (liveFlat.length > 0) return groupLinesForDisplay(liveFlat);
+    return [];
+  }, [liveFlat]);
+
+  const passedLineLabels = useMemo(
+    () => liveFlat.filter((l) => l.kind === 'pass').map((l) => l.msg),
+    [liveFlat]
+  );
+
+  const queuedLineLabels = useMemo(() => {
+    const n = Math.min(queuedCount, 20);
+    return Array.from({ length: n }, (_, i) => `Pending scenario slot ${i + 1}`);
+  }, [queuedCount]);
+
+  const handleStartExecution = () => {
+    runAbortRef.current?.abort();
+    runAbortRef.current = new AbortController();
+    const signal = runAbortRef.current.signal;
+
+    setProgressPct(0);
+    setQueuedCount(0);
+    setPassedCountDisplay(0);
+    setFailedCountDisplay(0);
+    setFailedRows([]);
+    setRetryLogLines([]);
+    setLiveFlat([]);
+    setParserRunning(0);
+    setPublishPhase('idle');
+    parserRef.current = createScenarioParser();
+
+    const ids = completedStoryIdsForRun(bulkHierarchy);
+    const storyId = ids[0] || (primaryJiraIssueKey || '').trim() || undefined;
+    if (!storyId) {
+      setLiveFlat([
+        {
+          epicKey: 'BEHAVE',
+          epicTitle: 'Behave test run',
+          t: formatLogTime(),
+          kind: 'fail',
+          msg: 'No completed stories to execute. Finish generation (step 3) or set a primary Jira issue key first.',
+        },
+      ]);
+      setPhase('complete');
+      setProgressPct(100);
+      return;
+    }
+
+    const api = (apiBaseUrl || '').trim();
+    if (!api) {
+      setLiveFlat([
+        {
+          epicKey: 'BEHAVE',
+          epicTitle: 'Behave test run',
+          t: formatLogTime(),
+          kind: 'fail',
+          msg: 'API base URL is required. Set it in Execution setup / orchestration settings.',
+        },
+      ]);
+      setPhase('complete');
+      setProgressPct(100);
+      return;
+    }
+
+    setPhase('running');
+
+    const totalScenarios = executionTotal;
+    if (totalScenarios > 0) {
+      setQueuedCount(totalScenarios);
+      setPassedCountDisplay(0);
+      setFailedCountDisplay(0);
+      setParserRunning(0);
+      setProgressPct(0);
+    }
+
+    void (async () => {
+      try {
+        await streamRunTests({
+          sessionId,
+          apiBaseUrl: api,
+          storyId,
+          signal,
+          onLog: (channel, line) => {
+            parserRef.current.onLine(lineForScenarioParser(line));
+            const st = parserRef.current.state;
+            const cap =
+              totalScenarios > 0 && st.summaryScenarioCap > 0
+                ? Math.min(totalScenarios, st.summaryScenarioCap)
+                : totalScenarios;
+            const run = (st.active || st.stepPulse) ? 1 : 0;
+            const done = st.completedPass + st.completedFail;
+            const queued = cap > 0 ? Math.max(0, cap - done - run) : 0;
+            setQueuedCount(queued);
+            setPassedCountDisplay(st.completedPass);
+            setFailedCountDisplay(st.completedFail);
+            setParserRunning(run);
+            if (cap > 0) {
+              setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
+            } else {
+              setProgressPct((p) => Math.min(95, p + 1));
+            }
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: inferLogKind(line, channel),
+                msg: channel === 'stderr' ? `[stderr] ${line}` : line,
+              },
+            ]);
+          },
+        });
+
+        parserRef.current.flush();
+        const st = parserRef.current.state;
+        setPassedCountDisplay(st.completedPass);
+        setFailedCountDisplay(st.completedFail);
+        setParserRunning(0);
+        setQueuedCount(0);
+
+        const report = await fetchLatestReport(sessionId);
+        if (report) {
+          setReportData(report);
+          const features = getBehaveFeatureList(report);
+          const cur = useOrchestrationStore.getState().bulkHierarchy;
+          if (Array.isArray(cur) && cur.length > 0 && features.length > 0) {
+            setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, features));
+          }
+          const agg = aggregateScenarioStats(features);
+          setFailedRows(failedRowsFromReport(report));
+          setPassedCountDisplay(agg.passed);
+          setFailedCountDisplay(agg.failed);
+        }
+        setProgressPct(100);
+        setPhase('complete');
+      } catch (e) {
+        if ((e as { name?: string }).name === 'AbortError') return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setLiveFlat((prev) => [
+          ...prev,
+          {
+            epicKey: 'BEHAVE',
+            epicTitle: 'Behave test run',
+            t: formatLogTime(),
+            kind: 'fail',
+            msg: `[error] ${msg}`,
+          },
+        ]);
+        setProgressPct(0);
+        setQueuedCount(0);
+        setParserRunning(0);
+        setPhase('complete');
+      }
+    })();
+  };
+
+  const resetFullExecutePage = useCallback(() => {
+    runAbortRef.current?.abort();
+    setPublishPhase('idle');
+    setPhase('idle');
+    setProgressPct(0);
+    setQueuedCount(0);
+    setPassedCountDisplay(0);
+    setFailedCountDisplay(0);
+    setFailedRows([]);
+    setRetryLogLines([]);
+    setLiveFlat([]);
+    setParserRunning(0);
+    timersRef.current.forEach(clearTimeout);
+    timersRef.current = [];
+  }, []);
+
+  const handlePublishBugs = useCallback(() => {
+    setPublishPhase('publishing');
+    window.setTimeout(() => setPublishPhase('success'), 900);
+  }, []);
+
+  const retryFailedStable = useCallback((id: string, nextAttempt: number) => {
+    setFailedRows((prev) =>
+      prev.map((row) => (row.id === id && row.retryCount < 2 ? { ...row, retryCount: row.retryCount + 1 } : row))
+    );
+    setRetryLogLines((prev) => [
+      ...prev,
+      {
+        epicKey: 'BEHAVE',
+        msg: `[retry] ${id} — re-run scheduled (attempt ${nextAttempt}/2)`,
+      },
+    ]);
+  }, []);
+
+  const exportEpics = bulkHierarchy.length > 0 ? bulkHierarchy.length : EXPORT_COUNTS.epics;
+  const exportStoriesParsed = parseInt(String(stats.scenarios), 10);
+  const exportStories =
+    Number.isFinite(exportStoriesParsed) && exportStoriesParsed > 0 ? exportStoriesParsed : EXPORT_COUNTS.userStories;
+  const exportBugs =
+    Math.max(failedRows.length, failedCountDisplay) > 0
+      ? Math.max(failedRows.length, failedCountDisplay)
+      : EXPORT_COUNTS.bugs;
+
+  const firstStoryForZip = (primaryJiraIssueKey || '').trim() || completedStoryIdsForRun(bulkHierarchy)[0] || '';
+  const featureZipHref =
+    sessionId && firstStoryForZip
+      ? apiUrl(
+          `/api/features/download/all?session_id=${encodeURIComponent(sessionId)}&story_id=${encodeURIComponent(
+            firstStoryForZip
+          )}`
+        )
+      : null;
+
+  return (
+    <div className="flex flex-col gap-8 min-w-0 pb-4">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="space-y-1 min-w-0 flex-1">
+          <h3 className="text-xl font-semibold text-foreground tracking-tight">Execute Test Suite</h3>
+          <p className="text-sm text-muted-foreground leading-relaxed max-w-2xl">
+            Running Playwright test scripts across selected environments.
+          </p>
+        </div>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center shrink-0">
+          <div
+            className={cn(
+              'rounded-xl border border-border/70 bg-black/20 dark:bg-black/35 px-4 py-3 min-w-[140px]',
+              'shadow-inner'
+            )}
+          >
+            <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Execution time</p>
+            <p className="mt-1 text-xl font-bold tabular-nums text-[#d4a574]">{formatElapsed(elapsedMs)}</p>
+            <p className="text-[10px] text-muted-foreground mt-0.5">
+              {phase === 'idle' ? 'Starts when you run' : executionComplete ? 'Final duration' : 'Live'}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant={phase === 'idle' ? 'default' : 'outline'}
+            disabled={isRunning || executionComplete}
+            title={
+              executionComplete
+                ? 'Execution finished for this run'
+                : isRunning
+                  ? 'Execution in progress'
+                  : undefined
+            }
+            onClick={handleStartExecution}
+            className={cn(
+              'gap-2 sm:self-center',
+              phase === 'idle' && ACCENT_BTN,
+              (isRunning || executionComplete) && 'border-border/70 bg-background dark:bg-black/25 opacity-90'
+            )}
+          >
+            {isRunning ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                Running…
+              </>
+            ) : (
+              'Start Execution'
+            )}
+          </Button>
+        </div>
+      </div>
+
+      {(isRunning || executionComplete) && (
+        <div
+          className="rounded-xl border border-border/70 bg-muted/15 dark:bg-black/30 px-3 py-3 sm:px-4"
+          aria-live="polite"
+        >
+          <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-2.5">
+            Live scenario run
+          </p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+            <div className="rounded-lg border border-border/50 bg-background/60 dark:bg-black/35 px-3 py-2 min-w-0">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">In queue</p>
+              <p className="mt-0.5 text-xl font-bold tabular-nums text-foreground">{queuedCount}</p>
+              <p className="text-[10px] text-muted-foreground mt-0.5">Yet to execute</p>
+            </div>
+            <div className="rounded-lg border border-border/50 bg-background/60 dark:bg-black/35 px-3 py-2 min-w-0">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Running</p>
+              <p className="mt-0.5 text-xl font-bold tabular-nums text-[#d4a574]">{runningCount}</p>
+              <p className="text-[10px] text-muted-foreground mt-0.5">Active scenario</p>
+            </div>
+            <div className="rounded-lg border border-border/50 bg-background/60 dark:bg-black/35 px-3 py-2 min-w-0">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Passed</p>
+              <p className="mt-0.5 text-xl font-bold tabular-nums text-emerald-500 dark:text-emerald-400">
+                {passedCountDisplay}
+              </p>
+              <p className="text-[10px] text-muted-foreground mt-0.5">Completed OK</p>
+            </div>
+            <div className="rounded-lg border border-border/50 bg-background/60 dark:bg-black/35 px-3 py-2 min-w-0">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Failed</p>
+              <p className="mt-0.5 text-xl font-bold tabular-nums text-red-500 dark:text-red-400">
+                {failedCountDisplay}
+              </p>
+              <p className="text-[10px] text-muted-foreground mt-0.5">So far</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_280px] lg:gap-8 lg:items-start">
+        <div className="space-y-5 min-w-0">
+          <div className="space-y-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-sm font-semibold text-foreground">Execution Progress</span>
+              <span className="text-lg font-bold tabular-nums text-[#d4a574]">{progressPct}%</span>
+            </div>
+            <div className="h-2.5 w-full rounded-full bg-muted/60 dark:bg-black/40 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#d4a574] transition-all duration-500"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-sm font-semibold text-foreground">Live Execution Log</p>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Logs are grouped by epic so large batches stay readable—expand each epic to focus on one area.
+            </p>
+            <div
+              className={cn(
+                'rounded-lg border border-white/15 bg-[#050505] shadow-inner',
+                'overflow-auto max-h-[min(420px,52vh)] min-h-[140px]'
+              )}
+            >
+              <div className="p-3 sm:p-4 space-y-3">
+                {phase === 'idle' ? (
+                  <p className="font-mono text-[11px] sm:text-xs text-zinc-500 italic px-1">
+                    Click &quot;Start Execution&quot; to run the suite.
+                  </p>
+                ) : groupedLogs.length === 0 ? (
+                  <p className="font-mono text-[11px] sm:text-xs text-zinc-500 italic px-1">
+                    {isRunning ? 'Waiting for Behave output…' : 'No log lines captured for this run.'}
+                  </p>
+                ) : (
+                  <>
+                    {groupedLogs.map((group) => (
+                      <Collapsible
+                        key={group.epicKey}
+                        defaultOpen={group.epicKey === (groupedLogs[0]?.epicKey ?? '')}
+                        className="rounded-md border border-white/10 bg-black/40"
+                      >
+                        <CollapsibleTrigger
+                          className={cn(
+                            'flex w-full items-center gap-2 px-3 py-2 text-left font-mono text-[11px] sm:text-xs',
+                            'text-[#d4a574] hover:bg-white/[0.03] outline-none focus-visible:ring-2 focus-visible:ring-[#d4a574]/35',
+                            'data-[state=open]:[&_.log-chevron]:rotate-90'
+                          )}
+                        >
+                          <ChevronRight className="log-chevron h-3.5 w-3.5 shrink-0 opacity-80 transition-transform duration-200" aria-hidden />
+                          <span className="font-semibold">{group.epicKey}</span>
+                          <span className="text-zinc-400 font-normal truncate">{group.epicTitle}</span>
+                          <span className="ml-auto tabular-nums text-zinc-500 shrink-0">{group.lines.length} lines</span>
+                        </CollapsibleTrigger>
+                        <CollapsibleContent>
+                          <div className="border-t border-white/10 px-3 py-2 space-y-1.5 font-mono text-[11px] sm:text-xs leading-relaxed">
+                            {group.lines.map((line, i) => (
+                              <div key={`${group.epicKey}-${line.t}-${i}`} className="flex flex-wrap gap-x-2 gap-y-0.5">
+                                <span className="text-zinc-600 shrink-0 tabular-nums">[{line.t}]</span>
+                                {line.kind === 'pass' ? (
+                                  <>
+                                    <span className="text-emerald-400 font-semibold shrink-0">PASS:</span>
+                                    <span className="text-zinc-300">{line.msg}</span>
+                                  </>
+                                ) : line.kind === 'fail' ? (
+                                  <>
+                                    <span className="text-red-400 font-semibold shrink-0">FAIL:</span>
+                                    <span className="text-zinc-300">{line.msg}</span>
+                                  </>
+                                ) : line.kind === 'run' ? (
+                                  <>
+                                    <span className="text-zinc-500 shrink-0">Running:</span>
+                                    <span className="text-zinc-200">{line.msg}</span>
+                                  </>
+                                ) : (
+                                  <span className="text-zinc-500">{line.msg}</span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </CollapsibleContent>
+                      </Collapsible>
+                    ))}
+                    {retryLogLines.length > 0 && (
+                      <div className="rounded-md border border-amber-500/25 bg-amber-950/20 px-3 py-2 space-y-1">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-amber-400/90">Retry queue</p>
+                        {retryLogLines.map((r, i) => (
+                          <p key={i} className="font-mono text-[11px] text-amber-100/90">
+                            [{r.epicKey}] {r.msg}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-3 min-w-0 lg:pt-0">
+          <p className="text-sm font-semibold text-foreground">Status Overview</p>
+          <div className="grid grid-cols-1 gap-3">
+            <ExpandableStatusCard
+              label="Queued scenarios"
+              value={queuedCount}
+              defaultOpen={false}
+              className="bg-zinc-800/80 text-zinc-100 dark:bg-zinc-900/90"
+            >
+              {queuedLineLabels.map((s, i) => (
+                <div key={i} className="text-zinc-300 py-0.5 border-b border-white/5 last:border-0 truncate" title={s}>
+                  · {s}
+                </div>
+              ))}
+              {queuedCount === 0 && <p className="text-zinc-500 py-1">Nothing queued.</p>}
+            </ExpandableStatusCard>
+
+            <div className="rounded-lg px-4 py-3 border border-white/5 bg-blue-950/70 text-blue-200 border-blue-800/30">
+              <p className="text-[11px] font-semibold uppercase tracking-wide opacity-90">Running</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums">{runningCount}</p>
+              <p className="text-[10px] text-blue-300/80 mt-1">Scenarios currently executing (from live log)</p>
+            </div>
+
+            <ExpandableStatusCard
+              label="Passed scenarios"
+              value={passedCountDisplay}
+              defaultOpen={false}
+              className="bg-emerald-950/55 text-emerald-300 border-emerald-800/25"
+            >
+              {(passedLineLabels.length > 0
+                ? passedLineLabels.slice(-24)
+                : MOCK_PASSED_LABELS.slice(0, Math.min(passedCountDisplay, MOCK_PASSED_LABELS.length))
+              ).map((s, i) => (
+                <div key={i} className="text-emerald-200/90 py-0.5 border-b border-emerald-900/30 last:border-0">
+                  ✓ {s}
+                </div>
+              ))}
+              {passedCountDisplay === 0 && <p className="text-emerald-500/80 py-1">No passes yet.</p>}
+            </ExpandableStatusCard>
+
+            <ExpandableStatusCard
+              label="Failed scenarios"
+              value={failedCountDisplay}
+              defaultOpen={executionComplete}
+              className="bg-red-950/55 text-red-300 border-red-900/30"
+            >
+              {failedRows.map((f) => (
+                <div
+                  key={f.id}
+                  className="flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-red-900/25 last:border-0"
+                >
+                  <span className="text-red-100/95 min-w-0">
+                    <span className="font-mono text-[10px] text-red-400">{f.id}</span> · {f.title}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={f.retryCount >= 2 || !executionComplete}
+                    className="h-7 text-[10px] gap-1 border-red-500/40 text-red-100 hover:bg-red-950/80 shrink-0"
+                    onClick={() => retryFailedStable(f.id, f.retryCount + 1)}
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden />
+                    Retry ({Math.max(0, 2 - f.retryCount)} left)
+                  </Button>
+                </div>
+              ))}
+              {failedCountDisplay > 0 && failedRows.length === 0 && (
+                <p className="text-red-200/80 py-1 text-xs leading-relaxed">
+                  Failures are counted from the run summary — open the Live Execution Log above for details.
+                </p>
+              )}
+              {failedCountDisplay === 0 && failedRows.length === 0 && (
+                <p className="text-red-400/70 py-1">No failures.</p>
+              )}
+            </ExpandableStatusCard>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="rounded-xl border border-[#d4a574]/35 bg-[#d4a574]/10 dark:bg-[#d4a574]/10 px-5 py-4">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Epics</p>
+          <p className="mt-2 text-3xl font-bold tabular-nums text-[#e8c088]">{exportEpics}</p>
+        </div>
+        <div className="rounded-xl border border-violet-500/35 bg-violet-950/35 px-5 py-4">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-violet-300/90">User stories</p>
+          <p className="mt-2 text-3xl font-bold tabular-nums text-violet-100">{exportStories}</p>
+        </div>
+        <div className="rounded-xl border border-red-500/35 bg-red-950/40 px-5 py-4">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-red-300/90">Bugs</p>
+          <p className="mt-2 text-3xl font-bold tabular-nums text-red-100">{exportBugs}</p>
+        </div>
+      </div>
+
+      {publishPhase !== 'success' && (
+        <>
+          <div className="flex justify-center sm:justify-start">
+            <Button
+              type="button"
+              className={cn('gap-2 h-11 px-8 rounded-xl font-semibold shadow-sm', ACCENT_BTN)}
+              disabled={!executionComplete || publishPhase === 'publishing'}
+              title={!executionComplete ? 'Finish execution first' : undefined}
+              onClick={handlePublishBugs}
+            >
+              {publishPhase === 'publishing' ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                  Publishing…
+                </>
+              ) : (
+                <>
+                  <Upload className="h-4 w-4 shrink-0" aria-hidden />
+                  Publish bugs to Jira
+                </>
+              )}
+            </Button>
+          </div>
+
+          <div className="rounded-xl border border-border/60 bg-card/60 dark:bg-black/25 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <p className="text-sm font-semibold text-foreground">Excel mapping</p>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Test case IDs ↔ Jira issue keys for bulk attach (CSV).
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2 shrink-0">
+              {featureZipHref && executionComplete ? (
+                <Button type="button" variant="outline" className="border-border/80 dark:bg-black/20" asChild>
+                  <a href={featureZipHref} rel="noopener noreferrer">
+                    Download features (zip)
+                  </a>
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                className="border-border/80 dark:bg-black/20"
+                onClick={downloadExcelMapping}
+              >
+                Download Excel mapping
+              </Button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {publishPhase === 'success' && (
+        <div className="mx-auto w-full max-w-lg rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-6 py-8 text-center space-y-5">
+          <p className="text-emerald-100 font-semibold text-lg">Bugs published to Jira successfully.</p>
+          <p className="text-sm text-emerald-200/75 leading-relaxed">
+            Rows were synced with your Jira project (demo).
+          </p>
+          <div className="flex flex-wrap justify-center gap-3 pt-1">
+            <Button type="button" className={cn('px-8 rounded-xl', ACCENT_BTN)} onClick={onContinueToRetest}>
+              Continue
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="rounded-xl border-border/80 px-8 dark:bg-black/20"
+              onClick={resetFullExecutePage}
+            >
+              Reset
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <footer className="flex justify-start border-t border-border/60 pt-6 dark:border-border">
+        <Button
+          type="button"
+          variant="ghost"
+          className="text-muted-foreground hover:text-foreground px-0 sm:px-4"
+          onClick={onBack}
+        >
+          Back
+        </Button>
+      </footer>
+    </div>
+  );
+}

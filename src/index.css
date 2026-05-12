@@ -1,147 +1,178 @@
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
-}
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
 
-html {
-  font-size: clamp(12px, 1.2vw, 16px);
-  height: 100%;
-  width: 100%;
-  -webkit-tap-highlight-color: transparent;
-}
+@layer base {
+  /*
+   * Light theme — product palette (Dashboard + all pages via Tailwind tokens).
+   * Page/card: #ffffff · Border: #e5e5e5 · Body text: #0a0a0a · Descriptions: #71717a
+   */
+  :root {
+    --background: 0 0% 100%;
+    --foreground: 0 0% 3.92%;
+    --card: 0 0% 100%;
+    --card-foreground: 0 0% 3.92%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 0 0% 3.92%;
+    --primary: 0 0% 3.92%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 0 0% 96%;
+    --secondary-foreground: 0 0% 3.92%;
+    --muted: 0 0% 96%;
+    --muted-foreground: 240 4% 46%;
+    --accent: 0 0% 96%;
+    --accent-foreground: 0 0% 3.92%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 0 0% 89.8%;
+    --input: 0 0% 89.8%;
+    --ring: 0 0% 3.92%;
+    --radius: 0.5rem;
+  }
 
-body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
-    sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  background: linear-gradient(135deg, #0F0F0F 0%, #121212 100%);
-  margin: 0;
-  padding: 0;
-  overflow-x: hidden;
-  color: #FFFFFF;
-  min-height: 100vh;
-  width: 100%;
-  background-attachment: fixed;
-  touch-action: manipulation;
-  -webkit-user-select: none;
-  -moz-user-select: none;
-  -ms-user-select: none;
-  user-select: text;
-}
+  .dark {
+    /*
+     * Dark theme — page #0b0b0d · card #27272a · text #fafafa · descriptions #d4d4d8
+     * Border/input #3f3f46 (zinc-700) for separation on dark surfaces.
+     */
+    --background: 240 8.3% 4.7%;
+    --foreground: 0 0% 98%;
+    --card: 240 3.7% 15.9%;
+    --card-foreground: 0 0% 98%;
+    --popover: 240 3.7% 15.9%;
+    --popover-foreground: 0 0% 98%;
+    --primary: 0 0% 98%;
+    --primary-foreground: 240 8.3% 4.7%;
+    --secondary: 240 5% 12%;
+    --secondary-foreground: 0 0% 98%;
+    --muted: 240 5.5% 10%;
+    --muted-foreground: 240 4.9% 83.9%;
+    --accent: 240 4.5% 13%;
+    --accent-foreground: 0 0% 98%;
+    --destructive: 0 62% 50%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 240 5.3% 26.1%;
+    --input: 240 5.3% 26.1%;
+    --ring: 240 4.9% 70%;
+  }
 
-body input,
-body button,
-body textarea {
-  -webkit-user-select: text;
-  -moz-user-select: text;
-  -ms-user-select: text;
-  user-select: text;
-}
+  * {
+    @apply border-border;
+  }
 
-#root {
-  width: 100%;
-  height: 100%;
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-}
+  html {
+    background-color: hsl(var(--background));
+  }
 
-code {
-  font-family: 'SF Mono', Monaco, 'Cascadia Code', 'Roboto Mono', Consolas,
-    'Courier New', monospace;
-  background: #232323;
-  padding: 2px 6px;
-  border-radius: 3px;
-}
-
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #2A2A2A;
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #333333;
-}
-
-/* Ensure all inputs and buttons are touch-friendly */
-button,
-input[type='button'],
-input[type='submit'],
-input[type='reset'] {
-  min-height: 44px;
-  min-width: 44px;
-  touch-action: manipulation;
-  cursor: pointer;
-}
-
-input[type='text'],
-input[type='email'],
-input[type='password'],
-input[type='number'],
-input[type='file'],
-textarea,
-select {
-  min-height: 44px;
-  font-size: 16px;
-  touch-action: manipulation;
-}
-
-/* Prevent zoom on input focus on mobile */
-@media (max-width: 768px) {
-  input[type='text'],
-  input[type='email'],
-  input[type='password'],
-  input[type='number'],
-  input[type='file'],
-  textarea,
-  select {
-    font-size: 16px;
+  body {
+    @apply bg-background text-foreground antialiased;
   }
 }
 
-/* Smooth scrolling for all browsers */
-html {
-  scroll-behavior: smooth;
-}
-
-/* Focus styles for accessibility */
-button:focus,
-input:focus,
-textarea:focus,
-select:focus {
-  outline: 2px solid #D2A657;
-  outline-offset: 2px;
-}
-
-/* Mobile touch feedback */
-@media (hover: none) and (pointer: coarse) {
-  button,
-  a[role='button'],
-  input[type='button'],
-  input[type='submit'] {
-    transition: background-color 0.15s ease;
+/* Auth screens — ambient motion (login / forgot password) */
+@keyframes qa-auth-glow {
+  0%,
+  100% {
+    opacity: 0.28;
+    transform: translate(-50%, -48%) scale(1);
   }
-
-  button:active,
-  a[role='button']:active,
-  input[type='button']:active,
-  input[type='submit']:active {
-    opacity: 0.8;
+  50% {
+    opacity: 0.52;
+    transform: translate(-50%, -48%) scale(1.12);
   }
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: #232323;
+@keyframes qa-auth-drift {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  33% {
+    transform: translate(10px, -14px);
+  }
+  66% {
+    transform: translate(-12px, 8px);
+  }
+}
+
+@keyframes qa-auth-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes qa-auth-shimmer-line {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+@keyframes qa-flow-packet {
+  0% {
+    transform: translateY(0);
+    opacity: 0.35;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(46px);
+    opacity: 0.3;
+  }
+}
+
+@keyframes qa-hub-inner-glow {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-qa-auth-glow,
+  .animate-qa-auth-drift,
+  .animate-qa-flow-packet,
+  .animate-qa-hub-inner-glow,
+  .animate-qa-auth-shimmer {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+@layer utilities {
+  .animate-qa-auth-glow {
+    animation: qa-auth-glow 9s ease-in-out infinite;
+  }
+  .animate-qa-auth-drift {
+    animation: qa-auth-drift 14s ease-in-out infinite;
+  }
+  .animate-qa-auth-card-in {
+    animation: qa-auth-card-in 0.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .animate-qa-auth-shimmer {
+    background-size: 200% 100%;
+    animation: qa-auth-shimmer-line 5s linear infinite;
+  }
+  .animate-qa-flow-packet {
+    animation: qa-flow-packet 2.4s ease-in-out infinite;
+  }
+  .animate-qa-hub-inner-glow {
+    animation: qa-hub-inner-glow 2.8s ease-in-out infinite;
+  }
 }
