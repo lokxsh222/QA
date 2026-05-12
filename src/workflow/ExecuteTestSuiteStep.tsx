@@ -11,6 +11,7 @@ import { aggregateScenarioStats, getBehaveFeatureList, mergeTestExecutionIntoHie
 import { aggregateScenarioCountForStory } from '@/lib/qaPipeline';
 import { createScenarioParser } from '@/lib/behaveStreamScenarioParser';
 import { completedStoryIdsForRun } from '@/lib/storyKeysEligible';
+import { publishFailedBugsToJira } from '@/api/publish';
 
 const ACCENT_BTN =
   'bg-[#d4a574] text-[#1a1a1a] hover:bg-[#c49a6c] dark:bg-[#d4a574] dark:text-[#1a1a1a] font-semibold';
@@ -209,6 +210,7 @@ export function ExecuteTestSuiteStep({
   const apiBaseUrl = useOrchestrationStore((s) => s.apiBaseUrl);
   const bulkHierarchy = useOrchestrationStore((s) => s.bulkHierarchy);
   const primaryJiraIssueKey = useOrchestrationStore((s) => s.primaryJiraIssueKey);
+  const jiraAccessToken = useOrchestrationStore((s) => s.jiraAccessToken);
   const stats = useOrchestrationStore((s) => s.stats);
   const setReportData = useOrchestrationStore((s) => s.setReportData);
   const setBulkHierarchy = useOrchestrationStore((s) => s.setBulkHierarchy);
@@ -221,6 +223,8 @@ export function ExecuteTestSuiteStep({
   const [failedRows, setFailedRows] = useState<FailedRow[]>([]);
   const [retryLogLines, setRetryLogLines] = useState<{ epicKey: string; msg: string }[]>([]);
   const [publishPhase, setPublishPhase] = useState<PublishPhase>('idle');
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [publishedBugs, setPublishedBugs] = useState<{ scenario: string; issue_key: string }[]>([]);
   const [liveFlat, setLiveFlat] = useState<FlatLogRow[]>([]);
   const [parserRunning, setParserRunning] = useState(0);
   const parserRef = useRef(createScenarioParser());
@@ -333,6 +337,8 @@ export function ExecuteTestSuiteStep({
     setLiveFlat([]);
     setParserRunning(0);
     setPublishPhase('idle');
+    setPublishError(null);
+    setPublishedBugs([]);
     parserRef.current = createScenarioParser();
 
     const ids = completedStoryIdsForRun(bulkHierarchy);
@@ -464,6 +470,8 @@ export function ExecuteTestSuiteStep({
   const resetFullExecutePage = useCallback(() => {
     runAbortRef.current?.abort();
     setPublishPhase('idle');
+    setPublishError(null);
+    setPublishedBugs([]);
     setPhase('idle');
     setProgressPct(0);
     setQueuedCount(0);
@@ -477,10 +485,59 @@ export function ExecuteTestSuiteStep({
     timersRef.current = [];
   }, []);
 
-  const handlePublishBugs = useCallback(() => {
+  const hasFailures = failedCountDisplay > 0 || failedRows.length > 0;
+
+  const handlePublishBugs = useCallback(async () => {
+    setPublishError(null);
+    const storyKey = (resolvedRunStoryId || '').trim();
+    if (!executionComplete) return;
+    if (!storyKey) {
+      setPublishError(
+        'No user story key for this run. Set a primary Jira issue or complete generation for a story first.'
+      );
+      return;
+    }
+    if (!hasFailures) {
+      setPublishError('There are no failed scenarios to publish.');
+      return;
+    }
+    const sid = (sessionId || '').trim();
+    if (!sid) {
+      setPublishError('Session ID is missing.');
+      return;
+    }
     setPublishPhase('publishing');
-    window.setTimeout(() => setPublishPhase('success'), 900);
-  }, []);
+    try {
+      const result = await publishFailedBugsToJira({
+        sessionId: sid,
+        storyKey,
+        accessToken: jiraAccessToken,
+      });
+      if (result.success) {
+        setPublishedBugs(result.created);
+        setPublishPhase('success');
+        return;
+      }
+      const errParts: string[] = [];
+      if (result.created.length > 0) {
+        errParts.push(
+          `Created ${result.created.length} issue(s): ${result.created.map((c) => c.issue_key).join(', ')}.`
+        );
+      }
+      if (result.errors.length > 0) {
+        errParts.push(
+          result.errors
+            .map((e) => [e.scenario, e.issue_key, e.error ?? ''].filter(Boolean).join(' — '))
+            .join(' | ')
+        );
+      }
+      setPublishError(errParts.join(' ') || 'Publish finished with errors.');
+      setPublishPhase('idle');
+    } catch (e) {
+      setPublishPhase('idle');
+      setPublishError(e instanceof Error ? e.message : String(e));
+    }
+  }, [executionComplete, resolvedRunStoryId, sessionId, jiraAccessToken, hasFailures]);
 
   const retryFailedStable = useCallback((id: string, nextAttempt: number) => {
     setFailedRows((prev) =>
@@ -801,14 +858,28 @@ export function ExecuteTestSuiteStep({
 
       {publishPhase !== 'success' && (
         <>
-          <div className="flex justify-center sm:justify-start">
-            <Button
-              type="button"
-              className={cn('gap-2 h-11 px-8 rounded-xl font-semibold shadow-sm', ACCENT_BTN)}
-              disabled={!executionComplete || publishPhase === 'publishing'}
-              title={!executionComplete ? 'Finish execution first' : undefined}
-              onClick={handlePublishBugs}
-            >
+          <div className="flex flex-col gap-3 sm:justify-start">
+            <div className="flex justify-center sm:justify-start">
+              <Button
+                type="button"
+                className={cn('gap-2 h-11 px-8 rounded-xl font-semibold shadow-sm', ACCENT_BTN)}
+                disabled={
+                  !executionComplete ||
+                  publishPhase === 'publishing' ||
+                  !hasFailures ||
+                  !(resolvedRunStoryId || '').trim()
+                }
+                title={
+                  !executionComplete
+                    ? 'Finish execution first'
+                    : !hasFailures
+                      ? 'No failed scenarios in the Behave report'
+                      : !(resolvedRunStoryId || '').trim()
+                        ? 'Set a user story (primary Jira key or completed generation) first'
+                        : undefined
+                }
+                onClick={() => void handlePublishBugs()}
+              >
               {publishPhase === 'publishing' ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
@@ -821,6 +892,12 @@ export function ExecuteTestSuiteStep({
                 </>
               )}
             </Button>
+            </div>
+            {publishError ? (
+              <p className="text-sm text-destructive leading-relaxed max-w-xl" role="alert">
+                {publishError}
+              </p>
+            ) : null}
           </div>
 
           <div className="rounded-xl border border-border/60 bg-card/60 dark:bg-black/25 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -855,8 +932,19 @@ export function ExecuteTestSuiteStep({
         <div className="mx-auto w-full max-w-lg rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-6 py-8 text-center space-y-5">
           <p className="text-emerald-100 font-semibold text-lg">Bugs published to Jira successfully.</p>
           <p className="text-sm text-emerald-200/75 leading-relaxed">
-            Rows were synced with your Jira project (demo).
+            Linked to story{' '}
+            <span className="font-mono text-emerald-100/95">{(resolvedRunStoryId || '').trim() || '—'}</span>.
           </p>
+          {publishedBugs.length > 0 ? (
+            <ul className="text-left text-sm text-emerald-100/90 space-y-1.5 max-h-48 overflow-y-auto mx-auto max-w-md">
+              {publishedBugs.map((row) => (
+                <li key={row.issue_key} className="font-mono text-xs sm:text-sm">
+                  <span className="text-emerald-300/90">{row.issue_key}</span>
+                  <span className="text-emerald-200/70"> · {row.scenario}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <div className="flex flex-wrap justify-center gap-3 pt-1">
             <Button type="button" className={cn('px-8 rounded-xl', ACCENT_BTN)} onClick={onContinueToRetest}>
               Continue

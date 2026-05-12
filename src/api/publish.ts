@@ -24,6 +24,49 @@ export async function uploadXrayReport(opts: {
   return data;
 }
 
+export type PublishFailedBugsResult = {
+  success: boolean;
+  story_key: string;
+  created: { scenario: string; issue_key: string }[];
+  errors: { scenario?: string; issue_key?: string; error?: string }[];
+};
+
+export async function publishFailedBugsToJira(opts: {
+  sessionId: string;
+  storyKey: string;
+  accessToken: string | null;
+}): Promise<PublishFailedBugsResult> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (opts.accessToken) headers.Authorization = `Bearer ${opts.accessToken}`;
+  const resp = await fetch(apiUrl('/api/jira/publish-failed-bugs'), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      session_id: opts.sessionId,
+      story_key: opts.storyKey,
+    }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as PublishFailedBugsResult & {
+    error?: string;
+    detail?: string | unknown;
+  };
+  if (!resp.ok) {
+    const msg =
+      typeof data?.error === 'string'
+        ? data.error
+        : typeof data?.detail === 'string'
+          ? data.detail
+          : `Publish failed (${resp.status})`;
+    throw new Error(msg);
+  }
+  return {
+    success: !!data.success,
+    story_key: String(data.story_key || opts.storyKey),
+    created: Array.isArray(data.created) ? data.created : [],
+    errors: Array.isArray(data.errors) ? data.errors : [],
+  };
+}
+
 export async function uploadQaDataToDatabase(opts: {
   sessionId: string;
   accessToken: string | null;
