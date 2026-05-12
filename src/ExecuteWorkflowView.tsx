@@ -164,6 +164,7 @@ function ExecutionSetupStep({
     executionSetup.feature === '' || !executionSetup.feature ? FEATURE_NONE : executionSetup.feature;
 
   const scopeDisabled = showProjectHint;
+  const browserSelectDisabled = executionSetup.applicationType === 'API';
 
   return (
     <Card
@@ -262,6 +263,7 @@ function ExecutionSetupStep({
             <div className="space-y-2 md:mt-0 mt-6">
               <label className="text-sm font-medium text-muted-foreground">Browser</label>
               <Select
+                disabled={browserSelectDisabled}
                 value={executionSetup.browser}
                 onValueChange={(v) => updateExecutionSetup({ browser: v })}
               >

@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, ChevronUp, Loader2 } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
   Dialog,
@@ -12,19 +11,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { useWizardStore } from '@/store/wizardStore';
 import { buildRequirementListFromJira } from '@/lib/jiraRequirementAdapters';
-import type { JiraEpicRow, JiraStoryRow } from '@/api/jiraBrowse';
+import { postJiraIssueComment, type JiraEpicRow, type JiraStoryRow } from '@/api/jiraBrowse';
 
 const ACCENT_BTN =
   'bg-[#d4a574] text-[#1a1a1a] hover:bg-[#c49a6c] dark:bg-[#d4a574] dark:text-[#1a1a1a] font-semibold';
@@ -55,14 +47,7 @@ export type EpicRequirement = {
 
 export type RequirementEntry = StoryRequirement | EpicRequirement;
 
-type StoryFieldOverrides = Partial<
-  Pick<StoryRequirement, 'title' | 'narrative' | 'asA' | 'iWant' | 'soThat'>
->;
-
 const READY_FOR_TESTS_PCT = 85;
-
-const INPUT_FIELD =
-  'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2';
 
 const MOCK_REQUIREMENTS: RequirementEntry[] = [
   {
@@ -131,19 +116,23 @@ const MOCK_REQUIREMENTS: RequirementEntry[] = [
   },
 ];
 
-function mergeStory(base: StoryRequirement, overrides: StoryFieldOverrides | undefined): StoryRequirement {
-  if (!overrides) return base;
-  return { ...base, ...overrides };
+/** Insert line breaks before Gherkin-style steps when Jira exports them run-on (e.g. `...objectGiven the`). */
+function formatAcceptanceCriteriaDisplay(text: string): string {
+  let t = text.trim();
+  if (!t) return t;
+  t = t.replace(/(?<=\S)(Given|When|Then|And|But)(\s)/gi, '\n$1$2');
+  t = t.replace(/(?<!\n)\bScenario:\s*/gi, '\nScenario: ');
+  return t.replace(/^\n+/, '').trimEnd();
 }
 
 function ReadinessHintPanel({
   item,
-  onEditClick,
   onJiraCommentClick,
+  jiraCommentsEnabled,
 }: {
   item: StoryRequirement;
-  onEditClick: () => void;
   onJiraCommentClick: () => void;
+  jiraCommentsEnabled: boolean;
 }) {
   const [hover, setHover] = useState(false);
   const meetsBar = item.readinessPct >= READY_FOR_TESTS_PCT;
@@ -190,29 +179,23 @@ function ReadinessHintPanel({
               )}
             </div>
             <div className="flex flex-wrap gap-2 pt-0.5">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="border-border/80 h-8 text-xs"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onEditClick();
-                }}
-              >
-                Edit story
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                className={cn('h-8 text-xs', ACCENT_BTN)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onJiraCommentClick();
-                }}
-              >
-                Add Jira comment
-              </Button>
+              {jiraCommentsEnabled ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  className={cn('h-8 text-xs', ACCENT_BTN)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onJiraCommentClick();
+                  }}
+                >
+                  Add Jira comment
+                </Button>
+              ) : (
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Fetch stories from Jira in the previous step to post comments on issues.
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -221,88 +204,51 @@ function ReadinessHintPanel({
   );
 }
 
-function StoryBody({
-  item,
-  jiraComment,
-  onJiraCommentChange,
-}: {
-  item: StoryRequirement;
-  jiraComment: boolean;
-  onJiraCommentChange: (checked: boolean) => void;
-}) {
-  const firstCode = item.acceptanceCriteria[0]?.code ?? '';
-  const [selectedAcCode, setSelectedAcCode] = useState(firstCode);
-
-  useEffect(() => {
-    setSelectedAcCode(item.acceptanceCriteria[0]?.code ?? '');
-  }, [item.uid, item.acceptanceCriteria]);
-
-  const selectedAc = item.acceptanceCriteria.find((ac) => ac.code === selectedAcCode);
-
+function StoryBody({ item }: { item: StoryRequirement }) {
   return (
     <div className="space-y-6 px-4 pb-4 pt-0 sm:px-5">
-      <p className="text-sm text-muted-foreground leading-relaxed">{item.narrative}</p>
+      <p className="text-sm font-normal text-foreground leading-relaxed">{item.narrative}</p>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4 rounded-lg border border-border/50 bg-black/20 dark:bg-black/25 p-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4 rounded-xl border border-border/60 bg-card p-4 shadow-sm">
         <div>
-          <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1.5">As a</p>
+          <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">As a</p>
           <p className="text-sm text-foreground">{item.asA}</p>
         </div>
         <div>
-          <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1.5">I want</p>
+          <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">I want</p>
           <p className="text-sm text-foreground">{item.iWant}</p>
         </div>
         <div>
-          <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1.5">So that</p>
+          <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">So that</p>
           <p className="text-sm text-foreground">{item.soThat}</p>
         </div>
       </div>
 
-      <div className="space-y-2">
-        <label className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-          Acceptance criteria
-        </label>
+      <div className="space-y-3">
+        <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Acceptance criteria</p>
         {item.acceptanceCriteria.length === 0 ? (
-          <p className="text-sm text-muted-foreground rounded-lg border border-border/50 bg-black/10 dark:bg-black/20 px-4 py-3">
+          <p className="text-sm text-muted-foreground rounded-xl border border-border/60 bg-card px-4 py-3 shadow-sm">
             No acceptance criteria were returned from Jira for this story.
           </p>
         ) : (
-          <>
-            <Select value={selectedAcCode || firstCode} onValueChange={setSelectedAcCode}>
-              <SelectTrigger className="border-border/80 bg-background dark:bg-black/20 h-10">
-                <SelectValue placeholder="Select an acceptance criterion" />
-              </SelectTrigger>
-              <SelectContent>
-                {item.acceptanceCriteria.map((ac) => (
-                  <SelectItem key={ac.code} value={ac.code}>
-                    {`${ac.code}: ${ac.text}`}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {selectedAc && (
-              <div className="rounded-lg border border-border/50 bg-black/10 dark:bg-black/20 px-4 py-3 text-sm">
-                <div className="flex items-start gap-3">
-                  <span className="shrink-0 font-mono text-xs font-semibold text-[#d4a574] tabular-nums pt-0.5">
-                    {selectedAc.code}
+          <ol className="list-none space-y-3 m-0 p-0">
+            {item.acceptanceCriteria.map((ac) => (
+              <li
+                key={ac.code}
+                className="rounded-xl border border-border/60 border-l-[3px] border-l-[#d4a574] bg-card px-4 py-3.5 shadow-sm"
+              >
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-3">
+                  <span className="shrink-0 font-mono text-xs font-semibold text-[#d4a574] tabular-nums">
+                    {ac.code}
                   </span>
-                  <p className="text-foreground/95 leading-relaxed">{selectedAc.text}</p>
+                  <p className="min-w-0 flex-1 text-sm text-foreground leading-relaxed whitespace-pre-wrap break-words">
+                    {formatAcceptanceCriteriaDisplay(ac.text)}
+                  </p>
                 </div>
-              </div>
-            )}
-          </>
+              </li>
+            ))}
+          </ol>
         )}
-      </div>
-
-      <div className="flex justify-end pt-1 border-t border-border/40 dark:border-border">
-        <label className="flex items-center gap-2 cursor-pointer text-sm text-muted-foreground hover:text-foreground select-none">
-          <Checkbox
-            checked={jiraComment}
-            onCheckedChange={(v) => onJiraCommentChange(v === true)}
-            className="border-border data-[state=checked]:bg-[#d4a574] data-[state=checked]:text-[#1a1a1a] data-[state=checked]:border-[#d4a574]"
-          />
-          Add Comment to Jira
-        </label>
       </div>
     </div>
   );
@@ -329,6 +275,7 @@ export function ReviewRequirementsStep({
 }) {
   const jiraStories = useOrchestrationStore((s) => s.jiraStories);
   const jiraEpicOptions = useOrchestrationStore((s) => s.jiraEpicOptions);
+  const jiraAccessToken = useOrchestrationStore((s) => s.jiraAccessToken);
   const selectedEpicKey = useWizardStore((s) => s.executionSetup.feature?.trim() ?? '');
 
   const filteredStories = useMemo(() => {
@@ -360,121 +307,59 @@ export function ReviewRequirementsStep({
     return fromJira.length > 0 ? fromJira : MOCK_REQUIREMENTS;
   }, [filteredStories, filteredEpics, jiraStories]);
 
-  const [openId, setOpenId] = useState<string>('s1001');
-  const [jiraCommentByStory, setJiraCommentByStory] = useState<Record<string, boolean>>({});
-  const [jiraDraftByStory, setJiraDraftByStory] = useState<Record<string, string>>({});
-  const [storyOverrides, setStoryOverrides] = useState<Record<string, StoryFieldOverrides>>({});
-  const [editStoryUid, setEditStoryUid] = useState<string | null>(null);
-  const [jiraDialogUid, setJiraDialogUid] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState({
-    title: '',
-    narrative: '',
-    asA: '',
-    iWant: '',
-    soThat: '',
-  });
-  const [jiraDraftInput, setJiraDraftInput] = useState('');
-  const [analyzing, setAnalyzing] = useState(false);
-
-  const setJiraComment = useCallback((uid: string, checked: boolean) => {
-    setJiraCommentByStory((prev) => ({ ...prev, [uid]: checked }));
-  }, []);
-
-  const storyByUid = useCallback(
-    (uid: string) => requirementList.find((e) => e.uid === uid && e.kind === 'story'),
-    [requirementList]
-  );
-
-  useEffect(() => {
-    const first = requirementList.find((e) => e.kind === 'story');
-    if (first) setOpenId(first.uid);
-  }, [requirementList]);
-
-  useEffect(() => {
-    if (!editStoryUid) return;
-    const base = storyByUid(editStoryUid);
-    if (!base || base.kind !== 'story') return;
-    const merged = mergeStory(base, storyOverrides[editStoryUid]);
-    setEditForm({
-      title: merged.title,
-      narrative: merged.narrative,
-      asA: merged.asA,
-      iWant: merged.iWant,
-      soThat: merged.soThat,
-    });
-  }, [editStoryUid, storyOverrides, storyByUid]);
-
-  useEffect(() => {
-    if (!jiraDialogUid) return;
-    setJiraDraftInput(jiraDraftByStory[jiraDialogUid] ?? '');
-  }, [jiraDialogUid, jiraDraftByStory]);
-
-  const handleAnalyze = () => {
-    setAnalyzing(true);
-    window.setTimeout(() => setAnalyzing(false), 1100);
-  };
+  const [openId, setOpenId] = useState<string>('');
+  const [commentDialogIssueKey, setCommentDialogIssueKey] = useState<string | null>(null);
+  const [commentDraft, setCommentDraft] = useState('');
+  const [commentPosting, setCommentPosting] = useState(false);
+  const [commentDialogError, setCommentDialogError] = useState<string | null>(null);
 
   const handleOpenChange = (uid: string, open: boolean) => {
     if (open) setOpenId(uid);
     else if (openId === uid) setOpenId('');
   };
 
-  const handleSaveEdit = () => {
-    if (!editStoryUid) return;
-    setStoryOverrides((prev) => ({
-      ...prev,
-      [editStoryUid]: {
-        title: editForm.title,
-        narrative: editForm.narrative,
-        asA: editForm.asA,
-        iWant: editForm.iWant,
-        soThat: editForm.soThat,
-      },
-    }));
-    setEditStoryUid(null);
-  };
+  const openJiraCommentDialog = useCallback((issueKey: string) => {
+    setCommentDialogIssueKey(issueKey);
+    setCommentDraft('');
+    setCommentDialogError(null);
+  }, []);
 
-  const handleSaveJiraDraft = () => {
-    if (!jiraDialogUid) return;
-    const trimmed = jiraDraftInput.trim();
-    setJiraDraftByStory((prev) => ({ ...prev, [jiraDialogUid]: trimmed }));
-    setJiraComment(jiraDialogUid, true);
-    setJiraDialogUid(null);
-  };
+  const handlePostJiraComment = useCallback(async () => {
+    if (!commentDialogIssueKey) return;
+    const trimmed = commentDraft.trim();
+    if (!trimmed) {
+      setCommentDialogError('Comment cannot be empty.');
+      return;
+    }
+    setCommentPosting(true);
+    setCommentDialogError(null);
+    try {
+      await postJiraIssueComment(commentDialogIssueKey, trimmed, jiraAccessToken);
+      setCommentDialogIssueKey(null);
+      setCommentDraft('');
+    } catch (e) {
+      setCommentDialogError(e instanceof Error ? e.message : 'Failed to post comment to Jira.');
+    } finally {
+      setCommentPosting(false);
+    }
+  }, [commentDialogIssueKey, commentDraft, jiraAccessToken]);
 
   const hadJiraFetch = (jiraStories as JiraStoryRow[]).length > 0;
 
   return (
     <div className="flex flex-col gap-8 min-w-0">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1 min-w-0">
-          <h3 className="text-xl font-semibold text-foreground tracking-tight">Review Requirements</h3>
-          <p className="text-sm text-muted-foreground leading-relaxed max-w-2xl">
-            AI has analyzed the fetched stories for readiness.
-            {hadJiraFetch && selectedEpicKey ? (
-              <>
-                {' '}
-                Only stories linked to epic <span className="font-medium text-foreground">{selectedEpicKey}</span>{' '}
-                are listed.
-              </>
-            ) : null}
-          </p>
-        </div>
-        <Button
-          type="button"
-          className={cn('shrink-0 gap-2 px-5', ACCENT_BTN)}
-          onClick={handleAnalyze}
-          disabled={analyzing}
-        >
-          {analyzing ? (
+      <div className="space-y-1 min-w-0">
+        <h3 className="text-xl font-semibold text-foreground tracking-tight">Review Requirements</h3>
+        <p className="text-sm text-muted-foreground leading-relaxed max-w-2xl">
+          AI has analyzed the fetched stories for readiness.
+          {hadJiraFetch && selectedEpicKey ? (
             <>
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-              Analyzing…
+              {' '}
+              Only stories linked to epic <span className="font-medium text-foreground">{selectedEpicKey}</span> are
+              listed.
             </>
-          ) : (
-            'Analyze Requirements'
-          )}
-        </Button>
+          ) : null}
+        </p>
       </div>
 
       <div className="flex flex-col gap-3">
@@ -497,8 +382,7 @@ export function ReviewRequirementsStep({
         ) : (
           requirementList.map((entry) => {
           const isOpen = openId === entry.uid;
-          const displayStoryRow =
-            entry.kind === 'story' ? mergeStory(entry, storyOverrides[entry.uid]) : null;
+          const displayStoryRow = entry.kind === 'story' ? entry : null;
 
           return (
             <Collapsible
@@ -525,8 +409,8 @@ export function ReviewRequirementsStep({
                       <>
                         <ReadinessHintPanel
                           item={entry}
-                          onEditClick={() => setEditStoryUid(entry.uid)}
-                          onJiraCommentClick={() => setJiraDialogUid(entry.uid)}
+                          jiraCommentsEnabled={hadJiraFetch}
+                          onJiraCommentClick={() => openJiraCommentDialog(entry.key)}
                         />
                         <span className="text-xs text-muted-foreground tabular-nums">
                           {entry.acCount} AC{entry.acCount === 1 ? '' : 's'}
@@ -545,11 +429,7 @@ export function ReviewRequirementsStep({
               <CollapsibleContent>
                 <div className="border-t border-border/50 dark:border-border pt-4">
                   {entry.kind === 'story' ? (
-                    <StoryBody
-                      item={displayStoryRow!}
-                      jiraComment={jiraCommentByStory[entry.uid] ?? false}
-                      onJiraCommentChange={(c) => setJiraComment(entry.uid, c)}
-                    />
+                    <StoryBody item={displayStoryRow!} />
                   ) : (
                     <EpicBody item={entry} />
                   )}
@@ -561,90 +441,54 @@ export function ReviewRequirementsStep({
         )}
       </div>
 
-      <Dialog open={editStoryUid !== null} onOpenChange={(o) => !o && setEditStoryUid(null)}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Edit story</DialogTitle>
-            <DialogDescription>
-              Local edits help clarify requirements before generating tests. They are not synced to Jira in this demo.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-3 py-1">
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground">Title</label>
-              <input
-                className={INPUT_FIELD}
-                value={editForm.title}
-                onChange={(e) => setEditForm((f) => ({ ...f, title: e.target.value }))}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground">Description</label>
-              <Textarea
-                value={editForm.narrative}
-                onChange={(e) => setEditForm((f) => ({ ...f, narrative: e.target.value }))}
-                className="min-h-[88px] border-border/80 dark:bg-black/20"
-              />
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">As a</label>
-                <input
-                  className={INPUT_FIELD}
-                  value={editForm.asA}
-                  onChange={(e) => setEditForm((f) => ({ ...f, asA: e.target.value }))}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">I want</label>
-                <input
-                  className={INPUT_FIELD}
-                  value={editForm.iWant}
-                  onChange={(e) => setEditForm((f) => ({ ...f, iWant: e.target.value }))}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">So that</label>
-                <input
-                  className={INPUT_FIELD}
-                  value={editForm.soThat}
-                  onChange={(e) => setEditForm((f) => ({ ...f, soThat: e.target.value }))}
-                />
-              </div>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setEditStoryUid(null)}>
-              Cancel
-            </Button>
-            <Button type="button" className={ACCENT_BTN} onClick={handleSaveEdit}>
-              Save changes
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={jiraDialogUid !== null} onOpenChange={(o) => !o && setJiraDialogUid(null)}>
+      <Dialog
+        open={commentDialogIssueKey !== null}
+        onOpenChange={(o) => {
+          if (!o) {
+            setCommentDialogIssueKey(null);
+            setCommentDialogError(null);
+            setCommentPosting(false);
+            setCommentDraft('');
+          }
+        }}
+      >
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>Comment on Jira</DialogTitle>
             <DialogDescription>
-              Draft a comment for the team when requirements are not ready for testing. Saving enables &quot;Add Comment to
-              Jira&quot; for this story.
+              {commentDialogIssueKey ? (
+                <>
+                  This comment will be posted to issue{' '}
+                  <span className="font-medium text-foreground">{commentDialogIssueKey}</span> in Jira.
+                </>
+              ) : (
+                'Add a comment visible on the Jira issue.'
+              )}
             </DialogDescription>
           </DialogHeader>
+          {commentDialogError ? (
+            <p className="text-sm text-destructive leading-relaxed" role="alert">
+              {commentDialogError}
+            </p>
+          ) : null}
           <Textarea
-            value={jiraDraftInput}
-            onChange={(e) => setJiraDraftInput(e.target.value)}
+            value={commentDraft}
+            onChange={(e) => setCommentDraft(e.target.value)}
             placeholder="e.g. Please clarify OAuth error handling before we automate social login."
             className="min-h-[120px] border-border/80 dark:bg-black/20"
+            disabled={commentPosting}
           />
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setJiraDialogUid(null)}>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={commentPosting}
+              onClick={() => setCommentDialogIssueKey(null)}
+            >
               Cancel
             </Button>
-            <Button type="button" className={ACCENT_BTN} onClick={handleSaveJiraDraft}>
-              Save &amp; flag for Jira
+            <Button type="button" className={ACCENT_BTN} disabled={commentPosting} onClick={() => void handlePostJiraComment()}>
+              {commentPosting ? 'Posting…' : 'Post to Jira'}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -32,7 +32,7 @@ import {
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
-import { formatScenarioFragmentDisplay, parseScenarioFragment } from '@/lib/gherkin';
+import { formatScenarioFragmentDisplay, loosenGluedGherkinDisplay, parseScenarioFragment } from '@/lib/gherkin';
 import {
   getMappedParsedFeaturesForFile,
   patchStoryFeatureFileInHierarchy,
@@ -248,10 +248,10 @@ function ACScenarioCard({
   const labelSteps = `${ac.testCount} step${ac.testCount === 1 ? '' : 's'}`;
 
   return (
-    <div className="rounded-md border border-border/45 bg-black/10 dark:bg-black/25 overflow-visible space-y-3 p-3">
+    <div className="rounded-xl border border-border/60 bg-card shadow-sm overflow-visible space-y-3 p-4">
       <div className="flex flex-wrap items-center gap-2 gap-y-2">
         <span className="font-mono text-xs font-semibold text-[#d4a574] shrink-0">{ac.code}</span>
-        <span className="text-sm text-foreground/95 flex-1 min-w-[160px]">{ac.description}</span>
+        <span className="text-sm text-foreground flex-1 min-w-[160px] leading-snug">{ac.description}</span>
         <Badge variant={bv} className="shrink-0 normal-case">
           {classificationLabel(ac.classification)}
         </Badge>
@@ -282,19 +282,19 @@ function ACScenarioCard({
               onManualEdit();
             }}
           >
-            <Pencil className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+            <Pencil className="h-3.5 w-3.5 text-foreground/70" aria-hidden />
             Edit
           </Button>
         </div>
       </div>
 
-      <div className="rounded-lg border border-border/40 bg-black/15 dark:bg-black/30 px-3 py-3 overflow-x-auto">
+      <div className="rounded-lg border border-border/50 bg-muted/25 dark:bg-muted/15 px-4 py-3.5 overflow-x-auto">
         {canPersist && ac.scenarioDisplayText ? (
-          <pre className="text-xs font-mono text-muted-foreground leading-relaxed whitespace-pre-wrap break-words m-0">
-            {ac.scenarioDisplayText}
+          <pre className="text-sm font-mono text-foreground leading-7 whitespace-pre-wrap break-words m-0 tracking-tight">
+            {loosenGluedGherkinDisplay(ac.scenarioDisplayText)}
           </pre>
         ) : (
-          <p className="text-sm text-muted-foreground m-0">
+          <p className="text-sm text-muted-foreground m-0 leading-relaxed">
             No scenario parsed for this acceptance criterion yet. Edit is unavailable until generation succeeds.
           </p>
         )}
@@ -895,37 +895,37 @@ export function GenerateTestCasesStep({
                           </div>
 
                           <CollapsibleContent>
-                            <div className="border-t border-border/35 px-3 pb-3 pt-4 space-y-4 ml-2 border-l border-white/10 pl-3">
+                            <div className="border-t border-border/40 px-3 pb-3 pt-4 space-y-4 ml-2 border-l-2 border-l-[#d4a574]/35 pl-3">
                               {story.narrative && (
-                                <p className="text-sm text-muted-foreground leading-relaxed rounded-lg border border-border/40 bg-black/10 dark:bg-black/20 px-3 py-2">
+                                <p className="text-sm text-foreground leading-relaxed rounded-xl border border-border/60 bg-background px-4 py-3 shadow-sm">
                                   {story.narrative}
                                 </p>
                               )}
 
-                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4 rounded-lg border border-border/40 bg-black/15 dark:bg-black/25 p-4">
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4 rounded-xl border border-border/60 bg-card p-4 shadow-sm">
                                 <div>
-                                  <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1">
+                                  <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">
                                     As a
                                   </p>
-                                  <p className="text-sm text-foreground">{story.asA}</p>
+                                  <p className="text-sm text-foreground leading-relaxed">{story.asA}</p>
                                 </div>
                                 <div>
-                                  <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1">
+                                  <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">
                                     I want
                                   </p>
-                                  <p className="text-sm text-foreground">{story.iWant}</p>
+                                  <p className="text-sm text-foreground leading-relaxed">{story.iWant}</p>
                                 </div>
                                 <div>
-                                  <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-1">
+                                  <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">
                                     So that
                                   </p>
-                                  <p className="text-sm text-foreground">{story.soThat}</p>
+                                  <p className="text-sm text-foreground leading-relaxed">{story.soThat}</p>
                                 </div>
                               </div>
 
                               <div className="space-y-3">
-                                <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-1">
-                                  Acceptance criteria &amp; scenarios
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-foreground px-1">
+                                  Acceptance criteria & scenarios
                                 </p>
                                 <div className="space-y-3">
                                   {story.acceptanceCriteria.map((ac) => (
@@ -1174,8 +1174,8 @@ export function GenerateTestCasesStep({
           </DialogHeader>
 
           {aiScenarioEditing?.scenarioDisplayText ? (
-            <pre className="text-[11px] font-mono text-muted-foreground rounded-md border border-border/45 bg-muted/30 dark:bg-black/25 p-3 max-h-[120px] overflow-y-auto whitespace-pre-wrap">
-              {aiScenarioEditing.scenarioDisplayText}
+            <pre className="text-sm font-mono text-foreground leading-6 rounded-lg border border-border/50 bg-muted/20 dark:bg-muted/10 p-3 max-h-[140px] overflow-y-auto whitespace-pre-wrap">
+              {loosenGluedGherkinDisplay(aiScenarioEditing.scenarioDisplayText)}
             </pre>
           ) : null}
 

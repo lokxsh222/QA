@@ -174,6 +174,15 @@ export function formatScenarioFragmentDisplay(scenario: GherkinScenario): string
   return lines.join('\n');
 }
 
+/** Improve readability when steps are concatenated without newlines (e.g. `...objectGiven`). */
+export function loosenGluedGherkinDisplay(text: string): string {
+  let t = text.trim();
+  if (!t) return t;
+  t = t.replace(/(?<=\S)(Given|When|Then|And|But)(\s)/gi, '\n$1$2');
+  t = t.replace(/(?<!\n)\bScenario:\s*/gi, '\nScenario: ');
+  return t.replace(/^\n+/, '').trimEnd();
+}
+
 /**
  * Parse an edited fragment into a scenario. Wrapper adds `Feature:` when absent.
  */

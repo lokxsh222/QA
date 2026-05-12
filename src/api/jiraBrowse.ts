@@ -134,3 +134,26 @@ export async function fetchJiraIssue(issueKey: string, accessToken: string | nul
   }
   return data as Record<string, unknown>;
 }
+
+export async function postJiraIssueComment(
+  issueKey: string,
+  body: string,
+  accessToken: string | null
+): Promise<{ id: string | null; self: string | null }> {
+  const resp = await jiraFetch(`/api/jira/issue/${encodeURIComponent(issueKey)}/comment`, accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body }),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const d = (data as { detail?: unknown }).detail;
+    const msg =
+      typeof d === 'string' ? d : d != null ? JSON.stringify(d) : 'Failed to post comment to Jira';
+    throw new Error(msg);
+  }
+  return {
+    id: (data as { id?: string | null }).id ?? null,
+    self: (data as { self?: string | null }).self ?? null,
+  };
+}
