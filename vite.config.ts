@@ -39,4 +39,10 @@ export default defineConfig({
       },
     },
   },
+  preview: {
+    // Container image sets PORT=8080; local `vite preview` keeps Vite default when PORT is unset.
+    port: parseInt(process.env.PORT || '4173', 10),
+    strictPort: true,
+    host: true,
+  },
 });
