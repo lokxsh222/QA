@@ -14,7 +14,10 @@ import { closeOrchestrationStream, openOrchestrationStatusStream } from '@/lib/o
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 
 /** Re-run orchestrate with `qa_generation_refinement` for target stories (Governance step). */
-export async function runGovernanceRefinement(opts: { message: string; signal?: AbortSignal }): Promise<void> {
+export async function runGovernanceRefinement(opts: {
+  message: string;
+  signal?: AbortSignal;
+}): Promise<{ anySuccess: boolean }> {
   const note = (opts.message || '').trim();
   if (!note) {
     throw new Error('Add refinement instructions before regenerating.');
@@ -129,6 +132,7 @@ export async function runGovernanceRefinement(opts: { message: string; signal?: 
     });
 
     const failed = results.filter((r) => !r.ok).length;
+    const anySuccess = results.some((r) => r.ok);
     if (failed > 0) {
       setGenerateStatus({
         message: `${failed} of ${items.length} refinement run(s) failed.`,
@@ -142,6 +146,7 @@ export async function runGovernanceRefinement(opts: { message: string; signal?: 
         orchestrationSteps: null,
       });
     }
+    return { anySuccess };
   } finally {
     closeOrchestrationStream();
   }

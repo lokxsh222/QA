@@ -1,21 +1,69 @@
 import type { JiraEpicRow, JiraStoryRow } from '@/api/jiraBrowse';
 import type { EpicRequirement, RequirementEntry, StoryRequirement } from '@/workflow/ReviewRequirementsStep';
 
+/**
+ * Jira often returns acceptance criteria as one run-on blob: missing newlines before "2.",
+ * words glued ("tokenAPIs", "AccessAll"). Normalize for display and for splitting into rows.
+ */
+export function normalizeJiraAcceptanceCriteriaBlob(raw: string): string {
+  let t = String(raw || '')
+    .replace(/\r\n/g, '\n')
+    .trim();
+  if (!t) return t;
+
+  // ")4xx" / ")200" — digit glued after closing paren
+  t = t.replace(/\)(?=\d)/g, ') ');
+
+  // "codes:200" / "codes:200 OK" — space after colon before 3-digit HTTP-style code
+  t = t.replace(/:([1-5]\d{2})\b/g, ': $1');
+
+  // Common acronyms glued to a lowercase letter
+  t = t.replace(/([a-z])(APIs?\b|URLs?\b|JSON|HTTP|HTTPS|OAuth|REST|JWT|UI|UX)\b/gi, '$1 $2');
+
+  // TitleCase words merged: "AccessAll APIs" -> "Access All APIs" (repeat for chains)
+  for (let i = 0; i < 8; i += 1) {
+    const next = t.replace(/([a-z])([A-Z][a-z]{2,})\b/g, '$1 $2');
+    if (next === t) break;
+    t = next;
+  }
+
+  // Numbered sections stuck to previous text: "...(/me)2. Functional", "...request3. User"
+  t = t.replace(/(?<=[a-z\)\];:])(\d{1,2}\.)\s*(?=[A-Z#(/])/g, '\n$1 ');
+
+  // Gherkin-style steps run together on one line
+  t = t.replace(/(?<=\S)(Given|When|Then|And|But)(\s)/gi, '\n$1$2');
+  t = t.replace(/(?<!\n)\bScenario:\s*/gi, '\nScenario: ');
+
+  return t.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** Final pass for `<pre>` / paragraph display (includes blob normalize). */
+export function formatAcceptanceCriteriaDisplay(text: string): string {
+  return normalizeJiraAcceptanceCriteriaBlob(text).replace(/^\n+/, '').trimEnd();
+}
+
+/** Split normalized AC into major numbered sections (e.g. "1. Auth …" / "2. Functional …"), each shown as its own card. */
+function splitIntoMajorAcSections(normalized: string): string[] {
+  const t = normalized.trim();
+  if (!t) return [];
+  const parts = t.split(/\n(?=\d{1,2}\.\s+(?=[A-Z#(/]))/);
+  const chunks = parts.map((p) => p.trim()).filter(Boolean);
+  return chunks.length > 0 ? chunks : [t];
+}
+
 function splitAcceptanceCriteria(text: string | null | undefined): { code: string; text: string }[] {
   if (!text || !String(text).trim()) {
     return [];
   }
-  const lines = String(text)
-    .split(/\n+/)
-    .map((l) => l.replace(/^\s*[-*•]\s*/, '').trim())
-    .filter(Boolean);
-  if (lines.length === 0) {
+  const normalized = normalizeJiraAcceptanceCriteriaBlob(String(text));
+  const sections = splitIntoMajorAcSections(normalized);
+  if (sections.length === 0) {
     const t = String(text).trim();
-    return t ? [{ code: 'AC-01', text: t }] : [];
+    return t ? [{ code: 'AC-01', text: normalizeJiraAcceptanceCriteriaBlob(t) }] : [];
   }
-  return lines.map((line, i) => ({
+  return sections.map((body, i) => ({
     code: `AC-${String(i + 1).padStart(2, '0')}`,
-    text: line,
+    text: body,
   }));
 }
 

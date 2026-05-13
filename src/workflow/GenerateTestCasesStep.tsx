@@ -23,13 +23,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { formatScenarioFragmentDisplay, loosenGluedGherkinDisplay, parseScenarioFragment } from '@/lib/gherkin';
@@ -41,6 +35,7 @@ import {
 } from '@/lib/qaPipeline';
 import { putFeatureFile } from '@/api/features';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
+import { useWizardStore } from '@/store/wizardStore';
 import { runParallelStoryOrchestration } from '@/workflow/runParallelOrchestration';
 import { runScenarioAiEditOrchestration } from '@/workflow/runScenarioAiEditOrchestration';
 
@@ -48,8 +43,6 @@ const ACCENT_BTN =
   'bg-[#d4a574] text-[#1a1a1a] hover:bg-[#c49a6c] dark:bg-[#d4a574] dark:text-[#1a1a1a] font-semibold';
 
 const READY_THRESHOLD_PCT = 85;
-
-const STORY_SELECT_NONE = '__none__';
 
 function looksLikeHttpUrl(s: string): boolean {
   try {
@@ -328,14 +321,32 @@ export function GenerateTestCasesStep({
   const setBulkHierarchy = useOrchestrationStore((s) => s.setBulkHierarchy);
   const setStats = useOrchestrationStore((s) => s.setStats);
   const setGenerateStatus = useOrchestrationStore((s) => s.setGenerateStatus);
+  const setPrimaryJiraIssueKey = useOrchestrationStore((s) => s.setPrimaryJiraIssueKey);
+
+  const pendingRevealGenerateTestTree = useWizardStore((s) => s.pendingRevealGenerateTestTree);
+  const setPendingRevealGenerateTestTree = useWizardStore((s) => s.setPendingRevealGenerateTestTree);
 
   const displayEpics = useMemo(() => bulkHierarchyToEpicGenNodes(bulkHierarchy), [bulkHierarchy]);
   const treeEpics = displayEpics;
 
   const [inSetup, setInSetup] = useState(() => useOrchestrationStore.getState().bulkHierarchy.length === 0);
   const [endpointDraft, setEndpointDraft] = useState(() => useOrchestrationStore.getState().apiBaseUrl);
-  const [selectedStoryKey, setSelectedStoryKey] = useState<string>(STORY_SELECT_NONE);
+  const [selectedStoryKeys, setSelectedStoryKeys] = useState<Set<string>>(() => new Set());
   const [setupError, setSetupError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const valid = new Set(jiraStories.map((s) => s.key));
+    setSelectedStoryKeys((prev) => {
+      let dropped = false;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (valid.has(k)) next.add(k);
+        else dropped = true;
+      }
+      if (!dropped && next.size === prev.size) return prev;
+      return next;
+    });
+  }, [jiraStories]);
 
   const genAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -363,6 +374,17 @@ export function GenerateTestCasesStep({
 
   const [openEpics, setOpenEpics] = useState<Set<string>>(() => new Set());
   const [openStories, setOpenStories] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!pendingRevealGenerateTestTree) return;
+    if (displayEpics.length === 0) {
+      setPendingRevealGenerateTestTree(false);
+      return;
+    }
+    setOpenEpics(new Set(displayEpics.map((e) => e.uid)));
+    setOpenStories(new Set(displayEpics.flatMap((e) => e.stories.map((s) => s.uid))));
+    setPendingRevealGenerateTestTree(false);
+  }, [pendingRevealGenerateTestTree, displayEpics, setPendingRevealGenerateTestTree]);
 
   const [storyPatches, setStoryPatches] = useState<Record<string, Partial<StoryGenNode>>>({});
   const [aiEditStoryUid, setAiEditStoryUid] = useState<string | null>(null);
@@ -459,6 +481,7 @@ export function GenerateTestCasesStep({
     setInSetup(true);
     setSetupError(null);
     setEndpointDraft(useOrchestrationStore.getState().apiBaseUrl);
+    setSelectedStoryKeys(new Set());
     setStoryPatches({});
     setScenarioManualUid(null);
     setScenarioAiUid(null);
@@ -475,13 +498,13 @@ export function GenerateTestCasesStep({
       setSetupError('URL must start with http:// or https:// and be valid.');
       return;
     }
-    if (selectedStoryKey === STORY_SELECT_NONE) {
-      setSetupError('Select a user story from the list.');
+    if (selectedStoryKeys.size === 0) {
+      setSetupError('Select at least one user story from the list.');
       return;
     }
-    const story = jiraStories.find((s) => s.key === selectedStoryKey);
-    if (!story) {
-      setSetupError('Selected story was not found. Refresh Jira stories from step 1 if needed.');
+    const stories = jiraStories.filter((s) => selectedStoryKeys.has(s.key));
+    if (stories.length === 0) {
+      setSetupError('Selected stories were not found. Refresh Jira stories from step 1 if needed.');
       return;
     }
 
@@ -493,18 +516,20 @@ export function GenerateTestCasesStep({
     try {
       const { hierarchy, stats } = await runParallelStoryOrchestration({
         sessionId,
-        stories: [story],
+        stories,
         storyTestUrls,
         apiBaseUrl: urlTrim,
         signal,
       });
       setBulkHierarchy(hierarchy);
       setStats(stats);
+      if (stories[0]?.key) {
+        setPrimaryJiraIssueKey(stories[0].key);
+      }
       const nodes = bulkHierarchyToEpicGenNodes(hierarchy);
-      if (nodes[0]) {
-        setOpenEpics(new Set([nodes[0].uid]));
-        const firstStory = nodes[0].stories[0];
-        setOpenStories(firstStory ? new Set([firstStory.uid]) : new Set());
+      if (nodes.length > 0) {
+        setOpenEpics(new Set(nodes.map((n) => n.uid)));
+        setOpenStories(new Set(nodes.flatMap((n) => n.stories.map((s) => s.uid))));
       }
       setInSetup(false);
     } catch (e: unknown) {
@@ -515,10 +540,11 @@ export function GenerateTestCasesStep({
   }, [
     endpointDraft,
     jiraStories,
-    selectedStoryKey,
+    selectedStoryKeys,
     sessionId,
     setApiBaseUrl,
     setBulkHierarchy,
+    setPrimaryJiraIssueKey,
     setStats,
     storyTestUrls,
   ]);
@@ -690,7 +716,8 @@ export function GenerateTestCasesStep({
           <div className="space-y-1">
             <p className="text-sm font-semibold text-foreground">Generation setup</p>
             <p className="text-xs text-muted-foreground leading-relaxed">
-              Enter the system-under-test base URL and pick one Jira user story. Nothing runs until you click Generate.
+              Enter the system-under-test base URL and select one or more Jira user stories. Nothing runs until you
+              click Generate.
             </p>
           </div>
           <div className="space-y-2">
@@ -712,20 +739,73 @@ export function GenerateTestCasesStep({
             </p>
           </div>
           <div className="space-y-2">
-            <span className="text-xs font-medium text-muted-foreground">User story</span>
-            <Select value={selectedStoryKey} onValueChange={setSelectedStoryKey}>
-              <SelectTrigger className="border-border/80 bg-background dark:bg-black/20 w-full h-10">
-                <SelectValue placeholder="Select a user story" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={STORY_SELECT_NONE}>Select a user story</SelectItem>
-                {jiraStories.map((s) => (
-                  <SelectItem key={s.key} value={s.key}>
-                    {s.key} — {s.summary || '(no summary)'}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">User stories</span>
+              <div className="flex items-center gap-1 shrink-0">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-[11px]"
+                  onClick={() => setSelectedStoryKeys(new Set(jiraStories.map((s) => s.key)))}
+                >
+                  Select all
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-[11px]"
+                  onClick={() => setSelectedStoryKeys(new Set())}
+                >
+                  Clear
+                </Button>
+              </div>
+            </div>
+            <p className="text-[11px] text-muted-foreground leading-relaxed">
+              Tests for all selected stories are generated in parallel. Execute Test Suite runs every feature file in
+              this session together.
+            </p>
+            <div
+              className={cn(
+                'max-h-56 overflow-y-auto rounded-lg border border-border/80 bg-background dark:bg-black/20',
+                'p-2 space-y-1.5'
+              )}
+              role="group"
+              aria-label="User stories to generate tests for"
+            >
+              {jiraStories.map((s) => {
+                const checked = selectedStoryKeys.has(s.key);
+                return (
+                  <label
+                    key={s.key}
+                    className={cn(
+                      'flex cursor-pointer items-start gap-3 rounded-md px-2 py-2',
+                      'hover:bg-muted/40 dark:hover:bg-white/5'
+                    )}
+                  >
+                    <Checkbox
+                      checked={checked}
+                      onCheckedChange={(v) => {
+                        setSelectedStoryKeys((prev) => {
+                          const next = new Set(prev);
+                          if (v === true) next.add(s.key);
+                          else next.delete(s.key);
+                          return next;
+                        });
+                      }}
+                      className="mt-0.5"
+                      aria-label={`${s.key} ${s.summary || ''}`}
+                    />
+                    <span className="min-w-0 flex-1 text-sm leading-snug">
+                      <span className="font-mono text-xs font-semibold text-foreground">{s.key}</span>
+                      <span className="text-muted-foreground"> — </span>
+                      <span className="text-foreground/90">{s.summary || '(no summary)'}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
           </div>
           {setupError ? <p className="text-sm text-destructive">{setupError}</p> : null}
           <Button

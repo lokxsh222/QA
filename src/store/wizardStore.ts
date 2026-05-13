@@ -28,6 +28,8 @@ interface WizardState {
   executionSetup: ExecutionSetupForm;
   /** Notes from Governance “Refine & Regenerate” (for API / regeneration). */
   governanceRefinementNote: string;
+  /** After governance refinement, open epic/story rows on Generate Test Cases so new Gherkin is visible. */
+  pendingRevealGenerateTestTree: boolean;
   resetWizard: () => void;
   updateProjectSetup: (partial: Partial<ProjectSetup>) => void;
   resumeExistingProject: (id: string, step?: number) => void;
@@ -35,6 +37,7 @@ interface WizardState {
   updateExecutionSetup: (partial: Partial<ExecutionSetupForm>) => void;
   resetExecutionSetupDefaults: () => void;
   setGovernanceRefinementNote: (note: string) => void;
+  setPendingRevealGenerateTestTree: (v: boolean) => void;
 }
 
 const emptySetup = (): ProjectSetup => ({
@@ -59,6 +62,7 @@ export const useWizardStore = create<WizardState>((set) => ({
   workflowStep: 1,
   executionSetup: defaultExecutionSetup(),
   governanceRefinementNote: '',
+  pendingRevealGenerateTestTree: false,
   resetWizard: () =>
     set({
       projectId: null,
@@ -66,6 +70,7 @@ export const useWizardStore = create<WizardState>((set) => ({
       workflowStep: 1,
       executionSetup: defaultExecutionSetup(),
       governanceRefinementNote: '',
+      pendingRevealGenerateTestTree: false,
     }),
   updateProjectSetup: (partial) =>
     set((s) => ({
@@ -77,6 +82,7 @@ export const useWizardStore = create<WizardState>((set) => ({
       workflowStep: normalizeStoredWorkflowStep(Number(step) || 1),
       executionSetup: { ...defaultExecutionSetup(), projectId: id },
       governanceRefinementNote: '',
+      pendingRevealGenerateTestTree: false,
     }),
   setWorkflowStep: (step) =>
     set({
@@ -88,4 +94,5 @@ export const useWizardStore = create<WizardState>((set) => ({
     })),
   resetExecutionSetupDefaults: () => set({ executionSetup: defaultExecutionSetup() }),
   setGovernanceRefinementNote: (note) => set({ governanceRefinementNote: note }),
+  setPendingRevealGenerateTestTree: (v) => set({ pendingRevealGenerateTestTree: !!v }),
 }));

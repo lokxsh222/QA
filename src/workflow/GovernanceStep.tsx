@@ -33,6 +33,8 @@ export function GovernanceStep({
   onExecute: () => void;
 }) {
   const setGovernanceRefinementNote = useWizardStore((s) => s.setGovernanceRefinementNote);
+  const setWorkflowStep = useWizardStore((s) => s.setWorkflowStep);
+  const setPendingRevealGenerateTestTree = useWizardStore((s) => s.setPendingRevealGenerateTestTree);
   const storedNote = useWizardStore((s) => s.governanceRefinementNote);
   const generateStatus = useOrchestrationStore((s) => s.generateStatus);
   const bulkHierarchy = useOrchestrationStore((s) => s.bulkHierarchy);
@@ -58,8 +60,12 @@ export function GovernanceStep({
     setGovernanceRefinementNote(draftNote.trim());
     setRefineBusy(true);
     try {
-      await runGovernanceRefinement({ message: draftNote });
+      const { anySuccess } = await runGovernanceRefinement({ message: draftNote });
       setRefineOpen(false);
+      if (anySuccess) {
+        setPendingRevealGenerateTestTree(true);
+        setWorkflowStep(3);
+      }
     } catch (e) {
       setRefineErr(e instanceof Error ? e.message : String(e));
     } finally {

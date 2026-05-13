@@ -27,7 +27,7 @@ export async function uploadXrayReport(opts: {
 export type PublishFailedBugsResult = {
   success: boolean;
   story_key: string;
-  created: { scenario: string; issue_key: string }[];
+  created: { scenario: string; issue_key: string; story_key?: string }[];
   errors: { scenario?: string; issue_key?: string; error?: string }[];
 };
 

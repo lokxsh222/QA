@@ -15,7 +15,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { useWizardStore } from '@/store/wizardStore';
-import { buildRequirementListFromJira } from '@/lib/jiraRequirementAdapters';
+import { buildRequirementListFromJira, formatAcceptanceCriteriaDisplay } from '@/lib/jiraRequirementAdapters';
 import { postJiraIssueComment, type JiraEpicRow, type JiraStoryRow } from '@/api/jiraBrowse';
 
 const ACCENT_BTN =
@@ -107,23 +107,7 @@ const MOCK_REQUIREMENTS: RequirementEntry[] = [
       'Missing error states for revoked OAuth tokens.',
     ],
   },
-  {
-    kind: 'epic',
-    uid: 'e102',
-    key: 'E-102',
-    title: 'KYC Document Upload',
-    storyCount: 3,
-  },
 ];
-
-/** Insert line breaks before Gherkin-style steps when Jira exports them run-on (e.g. `...objectGiven the`). */
-function formatAcceptanceCriteriaDisplay(text: string): string {
-  let t = text.trim();
-  if (!t) return t;
-  t = t.replace(/(?<=\S)(Given|When|Then|And|But)(\s)/gi, '\n$1$2');
-  t = t.replace(/(?<!\n)\bScenario:\s*/gi, '\nScenario: ');
-  return t.replace(/^\n+/, '').trimEnd();
-}
 
 function ReadinessHintPanel({
   item,
@@ -204,6 +188,66 @@ function ReadinessHintPanel({
   );
 }
 
+type AcLineKind = 'blank' | 'rule' | 'nestedBullet' | 'bullet' | 'numberedTitle' | 'plain';
+
+function acLineKind(line: string): AcLineKind {
+  const trimmed = line.trim();
+  if (!trimmed) return 'blank';
+  if (trimmed === '---') return 'rule';
+  if (/^  +[•○▪]\s/.test(line)) return 'nestedBullet';
+  if (/^\s*[•○▪]\s/.test(line)) return 'bullet';
+  if (/^\d+\.\s+[A-Z#(]/.test(trimmed)) return 'numberedTitle';
+  return 'plain';
+}
+
+function AcceptanceCriteriaBlock({ text }: { text: string }) {
+  const lines = text.split('\n');
+  return (
+    <div className="min-w-0 space-y-1.5 text-sm leading-relaxed break-words">
+      {lines.map((raw, i) => {
+        const kind = acLineKind(raw);
+        if (kind === 'blank') {
+          return <div key={i} className="h-0.5" aria-hidden />;
+        }
+        if (kind === 'rule') {
+          return <hr key={i} className="my-2 border-border/50" />;
+        }
+        if (kind === 'numberedTitle') {
+          return (
+            <p key={i} className="font-semibold text-foreground pt-1.5 first:pt-0">
+              {raw.trim()}
+            </p>
+          );
+        }
+        if (kind === 'bullet' || kind === 'nestedBullet') {
+          const body = raw.replace(/^\s*[•○▪]\s*/, '').trim();
+          const mark = kind === 'nestedBullet' ? '○' : '•';
+          return (
+            <div key={i} className={cn('flex gap-2.5 min-w-0', kind === 'nestedBullet' && 'pl-4')}>
+              <span className="text-[#d4a574] shrink-0 w-4 text-right select-none" aria-hidden>
+                {mark}
+              </span>
+              <span className="text-foreground/95 min-w-0">{body}</span>
+            </div>
+          );
+        }
+        if (/^\s+\d+\.\s/.test(raw)) {
+          return (
+            <div key={i} className="pl-6 text-foreground/90">
+              {raw.trim()}
+            </div>
+          );
+        }
+        return (
+          <p key={i} className="text-foreground/95 pl-0.5">
+            {raw.trim()}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 function StoryBody({ item }: { item: StoryRequirement }) {
   return (
     <div className="space-y-6 px-4 pb-4 pt-0 sm:px-5">
@@ -237,26 +281,12 @@ function StoryBody({ item }: { item: StoryRequirement }) {
                 key={ac.code}
                 className="rounded-xl border border-border/60 border-l-[3px] border-l-[#d4a574] bg-card px-4 py-3.5 shadow-sm"
               >
-                <p className="min-w-0 text-sm text-foreground leading-relaxed whitespace-pre-wrap break-words">
-                  {formatAcceptanceCriteriaDisplay(ac.text)}
-                </p>
+                <AcceptanceCriteriaBlock text={formatAcceptanceCriteriaDisplay(ac.text)} />
               </li>
             ))}
           </ol>
         )}
       </div>
-    </div>
-  );
-}
-
-function EpicBody({ item }: { item: EpicRequirement }) {
-  return (
-    <div className="px-4 pb-4 pt-0 sm:px-5 space-y-3">
-      <p className="text-sm text-muted-foreground leading-relaxed">
-        This epic groups <span className="text-foreground font-medium">{item.storyCount}</span> user stories under{' '}
-        <span className="text-foreground font-medium">{item.title}</span>. Open linked stories from the backlog when
-        they appear in your sprint.
-      </p>
     </div>
   );
 }
@@ -295,11 +325,11 @@ export function ReviewRequirementsStep({
     return hit ? [hit] : [];
   }, [jiraEpicOptions, selectedEpicKey]);
 
-  const requirementList = useMemo(() => {
+  const requirementList = useMemo((): StoryRequirement[] => {
     const fromJira = buildRequirementListFromJira(filteredStories, filteredEpics);
     const hadFetch = (jiraStories as JiraStoryRow[]).length > 0;
-    if (hadFetch) return fromJira;
-    return fromJira.length > 0 ? fromJira : MOCK_REQUIREMENTS;
+    const raw = hadFetch ? fromJira : fromJira.length > 0 ? fromJira : MOCK_REQUIREMENTS;
+    return raw.filter((e): e is StoryRequirement => e.kind === 'story');
   }, [filteredStories, filteredEpics, jiraStories]);
 
   const [openId, setOpenId] = useState<string>('');
@@ -377,7 +407,6 @@ export function ReviewRequirementsStep({
         ) : (
           requirementList.map((entry) => {
           const isOpen = openId === entry.uid;
-          const displayStoryRow = entry.kind === 'story' ? entry : null;
 
           return (
             <Collapsible
@@ -397,23 +426,17 @@ export function ReviewRequirementsStep({
               >
                 <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
                   <span className="font-semibold text-foreground truncate">
-                    {entry.key}: {displayStoryRow?.title ?? entry.title}
+                    {entry.key}: {entry.title}
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
-                    {entry.kind === 'story' ? (
-                      <>
-                        <ReadinessHintPanel
-                          item={entry}
-                          jiraCommentsEnabled={hadJiraFetch}
-                          onJiraCommentClick={() => openJiraCommentDialog(entry.key)}
-                        />
-                        <span className="text-xs text-muted-foreground tabular-nums">
-                          {entry.acCount} AC{entry.acCount === 1 ? '' : 's'}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">{entry.storyCount} Stories</span>
-                    )}
+                    <ReadinessHintPanel
+                      item={entry}
+                      jiraCommentsEnabled={hadJiraFetch}
+                      onJiraCommentClick={() => openJiraCommentDialog(entry.key)}
+                    />
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {entry.acCount} AC{entry.acCount === 1 ? '' : 's'}
+                    </span>
                   </div>
                 </div>
                 <span className="shrink-0 text-muted-foreground">
@@ -423,11 +446,7 @@ export function ReviewRequirementsStep({
 
               <CollapsibleContent>
                 <div className="border-t border-border/50 dark:border-border pt-4">
-                  {entry.kind === 'story' ? (
-                    <StoryBody item={displayStoryRow!} />
-                  ) : (
-                    <EpicBody item={entry} />
-                  )}
+                  <StoryBody item={entry} />
                 </div>
               </CollapsibleContent>
             </Collapsible>

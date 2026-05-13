@@ -21,12 +21,6 @@ import { publishFailedBugsToJira } from '@/api/publish';
 const ACCENT_BTN =
   'bg-[#d4a574] text-[#1a1a1a] hover:bg-[#c49a6c] dark:bg-[#d4a574] dark:text-[#1a1a1a] font-semibold';
 
-const EXPORT_COUNTS = {
-  epics: 12,
-  userStories: 53,
-  bugs: 14,
-} as const;
-
 function downloadExcelMapping() {
   const rows = [
     ['Test Case ID', 'Jira Issue Key', 'Epic Key', 'Summary'],
@@ -243,7 +237,9 @@ export function ExecuteTestSuiteStep({
   const [retryLogLines, setRetryLogLines] = useState<{ epicKey: string; msg: string }[]>([]);
   const [publishPhase, setPublishPhase] = useState<PublishPhase>('idle');
   const [publishError, setPublishError] = useState<string | null>(null);
-  const [publishedBugs, setPublishedBugs] = useState<{ scenario: string; issue_key: string }[]>([]);
+  const [publishedBugs, setPublishedBugs] = useState<{ scenario: string; issue_key: string; story_key?: string }[]>(
+    []
+  );
   const [liveFlat, setLiveFlat] = useState<FlatLogRow[]>([]);
   const [parserRunning, setParserRunning] = useState(0);
   const parserRef = useRef(createScenarioParser());
@@ -604,14 +600,32 @@ export function ExecuteTestSuiteStep({
     ]);
   }, []);
 
-  const exportEpics = bulkHierarchy.length > 0 ? bulkHierarchy.length : EXPORT_COUNTS.epics;
-  const exportStoriesParsed = parseInt(String(stats.scenarios), 10);
-  const exportStories =
-    Number.isFinite(exportStoriesParsed) && exportStoriesParsed > 0 ? exportStoriesParsed : EXPORT_COUNTS.userStories;
-  const exportBugs =
-    Math.max(failedRows.length, failedCountDisplay) > 0
-      ? Math.max(failedRows.length, failedCountDisplay)
-      : EXPORT_COUNTS.bugs;
+  const testingStoryIds = useMemo(() => {
+    const done = completedStoryIdsForRun(bulkHierarchy);
+    if (done.length > 0) return done;
+    const p = (primaryJiraIssueKey || '').trim();
+    return p ? [p] : [];
+  }, [bulkHierarchy, primaryJiraIssueKey]);
+
+  const summaryEpicCount = bulkHierarchy.length;
+
+  const summaryStoriesInTestCount = testingStoryIds.length;
+
+  const summaryTestCaseCount = useMemo(() => {
+    let n = testingStoryIds.reduce(
+      (sum, id) => sum + aggregateScenarioCountForStory(bulkHierarchy, id),
+      0
+    );
+    if (n <= 0) {
+      const fromStats = parseInt(String(stats.scenarios).replace(/\D/g, ''), 10);
+      if (Number.isFinite(fromStats) && fromStats > 0) n = fromStats;
+    }
+    return n;
+  }, [bulkHierarchy, testingStoryIds, stats.scenarios]);
+
+  const summaryBugsAfterExecution = executionComplete
+    ? Math.max(failedRows.length, failedCountDisplay)
+    : 0;
 
   const firstStoryForZip = (primaryJiraIssueKey || '').trim() || completedStoryIdsForRun(bulkHierarchy)[0] || '';
   const featureZipHref =
@@ -940,18 +954,22 @@ export function ExecuteTestSuiteStep({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-xl border border-[#d4a574]/35 bg-[#d4a574]/10 dark:bg-[#d4a574]/10 px-5 py-4">
           <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Epics</p>
-          <p className="mt-2 text-3xl font-bold tabular-nums text-[#e8c088]">{exportEpics}</p>
+          <p className="mt-2 text-3xl font-bold tabular-nums text-[#e8c088]">{summaryEpicCount}</p>
         </div>
         <div className="rounded-xl border border-violet-500/35 bg-violet-950/35 px-5 py-4">
-          <p className="text-[11px] font-bold uppercase tracking-wider text-violet-300/90">User stories</p>
-          <p className="mt-2 text-3xl font-bold tabular-nums text-violet-100">{exportStories}</p>
+          <p className="text-[11px] font-bold uppercase tracking-wider text-violet-300/90">User stories in test</p>
+          <p className="mt-2 text-3xl font-bold tabular-nums text-violet-100">{summaryStoriesInTestCount}</p>
+        </div>
+        <div className="rounded-xl border border-cyan-500/35 bg-cyan-950/30 px-5 py-4">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-cyan-300/90">Test cases</p>
+          <p className="mt-2 text-3xl font-bold tabular-nums text-cyan-100">{summaryTestCaseCount}</p>
         </div>
         <div className="rounded-xl border border-red-500/35 bg-red-950/40 px-5 py-4">
           <p className="text-[11px] font-bold uppercase tracking-wider text-red-300/90">Bugs</p>
-          <p className="mt-2 text-3xl font-bold tabular-nums text-red-100">{exportBugs}</p>
+          <p className="mt-2 text-3xl font-bold tabular-nums text-red-100">{summaryBugsAfterExecution}</p>
         </div>
       </div>
 
@@ -1031,14 +1049,22 @@ export function ExecuteTestSuiteStep({
         <div className="mx-auto w-full max-w-lg rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-6 py-8 text-center space-y-5">
           <p className="text-emerald-100 font-semibold text-lg">Bugs published to Jira successfully.</p>
           <p className="text-sm text-emerald-200/75 leading-relaxed">
-            Linked to story{' '}
-            <span className="font-mono text-emerald-100/95">{(resolvedRunStoryId || '').trim() || '—'}</span>.
+            Each bug is linked to the user story inferred from its Behave feature path under your session folder
+            (e.g. …/<span className="font-mono">session</span>/<span className="font-mono">STORY-KEY</span>/…). If the
+            path does not contain a story key, the primary story{' '}
+            <span className="font-mono text-emerald-100/95">{(resolvedRunStoryId || '').trim() || '—'}</span> is used.
           </p>
           {publishedBugs.length > 0 ? (
             <ul className="text-left text-sm text-emerald-100/90 space-y-1.5 max-h-48 overflow-y-auto mx-auto max-w-md">
               {publishedBugs.map((row) => (
                 <li key={row.issue_key} className="font-mono text-xs sm:text-sm">
                   <span className="text-emerald-300/90">{row.issue_key}</span>
+                  {row.story_key ? (
+                    <span className="text-emerald-200/80">
+                      {' '}
+                      → <span className="text-emerald-100/95">{row.story_key}</span>
+                    </span>
+                  ) : null}
                   <span className="text-emerald-200/70"> · {row.scenario}</span>
                 </li>
               ))}
