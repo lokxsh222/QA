@@ -1,0 +1,22 @@
+# Do not copy host node_modules over `RUN npm install` (breaks .bin/* exec bits on Linux, e.g. tsc: Permission denied).
+node_modules
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+dist
+build
+coverage
+.nyc_output
+
+.git
+.github
+.vscode
+.idea
+.env
+.env.*
+!.env.example
+
+.DS_Store
+Thumbs.db
