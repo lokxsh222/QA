@@ -18,6 +18,23 @@ function isScenarioElement(el: { type?: string; name?: string } | null): boolean
   return t === 'scenario' || t === 'scenario_outline';
 }
 
+export function listScenarioLabelsFromBehaveReport(reportData: unknown, status: 'passed' | 'failed'): string[] {
+  const features = getBehaveFeatureList(reportData);
+  const out: string[] = [];
+  for (const feature of features) {
+    const f = feature as { name?: string; elements?: { type?: string; name?: string; status?: string }[] };
+    for (const el of f.elements || []) {
+      if (!isScenarioElement(el)) continue;
+      const st = (el.status || '').toLowerCase();
+      if (status === 'passed' && st !== 'passed') continue;
+      if (status === 'failed' && st !== 'failed' && st !== 'error') continue;
+      const featureName = (f.name || '').trim() || 'Feature';
+      out.push(`${featureName} — ${el.name}`);
+    }
+  }
+  return out;
+}
+
 export function aggregateScenarioStats(featureList: unknown[]) {
   let total = 0;
   let passed = 0;

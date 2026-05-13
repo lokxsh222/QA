@@ -237,14 +237,9 @@ function StoryBody({ item }: { item: StoryRequirement }) {
                 key={ac.code}
                 className="rounded-xl border border-border/60 border-l-[3px] border-l-[#d4a574] bg-card px-4 py-3.5 shadow-sm"
               >
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-3">
-                  <span className="shrink-0 font-mono text-xs font-semibold text-[#d4a574] tabular-nums">
-                    {ac.code}
-                  </span>
-                  <p className="min-w-0 flex-1 text-sm text-foreground leading-relaxed whitespace-pre-wrap break-words">
-                    {formatAcceptanceCriteriaDisplay(ac.text)}
-                  </p>
-                </div>
+                <p className="min-w-0 text-sm text-foreground leading-relaxed whitespace-pre-wrap break-words">
+                  {formatAcceptanceCriteriaDisplay(ac.text)}
+                </p>
               </li>
             ))}
           </ol>

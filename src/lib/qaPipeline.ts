@@ -196,6 +196,51 @@ export function aggregateScenarioCountForStory(hierarchy: unknown[], storyId: st
   return scenarioCount;
 }
 
+/** Stable ordered "Feature — Scenario" labels from generated Gherkin in the hierarchy (for queue hints in execute UI). */
+export function listPlannedScenarioLabelsForStory(hierarchy: unknown[], storyId: string): string[] {
+  const sid = String(storyId || '').trim();
+  if (!sid) return [];
+  const labels: string[] = [];
+  for (const epic of hierarchy || []) {
+    const e = epic as { stories?: { storyId?: string; features?: { parsedFeatures?: GherkinFeature[] }[] }[] };
+    for (const story of e.stories || []) {
+      if (String(story.storyId || '').trim() !== sid) continue;
+      for (const mf of story.features || []) {
+        for (const fe of mf.parsedFeatures || []) {
+          const fname = (fe.name || '').trim() || 'Feature';
+          for (const sc of fe.scenarios || []) {
+            const sname = (sc.name || '').trim();
+            if (!sname) continue;
+            labels.push(`${fname} — ${sname}`);
+          }
+        }
+      }
+    }
+  }
+  return labels;
+}
+
+/** Checkbox list for Retest: one entry per Gherkin scenario across selected stories (deduped). */
+export function listSanityRegressionItemsForStories(
+  hierarchy: unknown[],
+  storyKeys: string[]
+): { id: string; label: string }[] {
+  const out: { id: string; label: string }[] = [];
+  const seen = new Set<string>();
+  for (const sk of storyKeys) {
+    const sid = String(sk || '').trim();
+    if (!sid) continue;
+    const labels = listPlannedScenarioLabelsForStory(hierarchy, sid);
+    labels.forEach((label, i) => {
+      const dedupe = `${sid}\0${label}`;
+      if (seen.has(dedupe)) return;
+      seen.add(dedupe);
+      out.push({ id: `sanity:${sid}:${i}`, label });
+    });
+  }
+  return out;
+}
+
 export interface ScenarioFileRef {
   storyId: string;
   fileName: string;

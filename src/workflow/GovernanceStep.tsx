@@ -101,15 +101,15 @@ export function GovernanceStep({
         ) : null}
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(260px,320px)_minmax(0,1fr)] lg:items-start">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(260px,320px)_minmax(0,1fr)] lg:items-stretch lg:min-h-0">
         <Card
           className={cn(
             'border-2 border-[#d4a574]/45 shadow-[0_0_28px_rgba(212,165,116,0.12)] bg-card/95',
             'dark:border-[#d4a574]/40 dark:bg-black/35 dark:shadow-[0_0_32px_rgba(212,165,116,0.08)]'
           )}
         >
-          <CardContent className="flex flex-col gap-8 p-6 sm:p-8">
-            <div className="flex items-center gap-3">
+          <CardContent className="flex flex-col items-center text-center gap-8 p-6 sm:p-8">
+            <div className="flex items-center justify-center gap-3">
               <div
                 className={cn(
                   'flex h-11 w-11 shrink-0 items-center justify-center rounded-xl',
@@ -134,30 +134,36 @@ export function GovernanceStep({
           </CardContent>
         </Card>
 
-        <Card className="border-border/60 dark:border-border/80 bg-card/80 dark:bg-black/25 shadow-sm">
-          <CardContent className="p-6 sm:p-8 space-y-6">
-            <h4 className="text-base font-semibold text-foreground tracking-tight">Coverage dimensions</h4>
+        <Card className="border-border/60 dark:border-border/80 bg-card/80 dark:bg-black/25 shadow-sm min-w-0 flex flex-col max-h-[min(26rem,calc(100dvh-13rem))] lg:max-h-[min(28rem,calc(100dvh-12rem))]">
+          <CardContent className="p-6 sm:p-8 flex flex-col min-h-0 flex-1 gap-6 overflow-hidden">
+            <h4 className="text-base font-semibold text-foreground tracking-tight shrink-0">Coverage dimensions</h4>
 
             {dimensionRows.length === 0 ? (
               <p className="text-sm text-muted-foreground">Dimension scores will appear here after a successful governance run.</p>
             ) : (
-              <ul className="space-y-6">
-                {dimensionRows.map((m) => (
-                  <li key={m.key} className="space-y-2">
-                    <div className="flex items-baseline justify-between gap-3">
-                      <span className="text-sm font-medium text-foreground leading-snug">{m.label}</span>
-                      <span className="text-sm font-semibold tabular-nums text-foreground shrink-0">{m.value}%</span>
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-muted/40 dark:bg-black/50 overflow-hidden">
-                      <div
-                        className={cn('h-full rounded-full transition-all duration-700 ease-out', m.barClass)}
-                        style={{ width: `${m.value}%` }}
-                      />
-                    </div>
-                    {m.note ? <p className="text-xs text-muted-foreground leading-relaxed">{m.note}</p> : null}
-                  </li>
-                ))}
-              </ul>
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain pr-1 [-webkit-overflow-scrolling:touch]">
+                <ul className="space-y-6 pb-0.5">
+                  {dimensionRows.map((m) => (
+                    <li key={m.key} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 items-baseline">
+                      <span className="text-sm font-medium text-foreground leading-snug min-w-0 break-words">
+                        {m.label}
+                      </span>
+                      <span className="text-sm font-semibold tabular-nums text-foreground shrink-0 text-right">
+                        {m.value}%
+                      </span>
+                      <div className="col-span-2 h-1.5 w-full min-w-0 rounded-full bg-muted/40 dark:bg-black/50 overflow-hidden">
+                        <div
+                          className={cn('h-full rounded-full transition-all duration-700 ease-out', m.barClass)}
+                          style={{ width: `${m.value}%` }}
+                        />
+                      </div>
+                      {m.note ? (
+                        <p className="col-span-2 text-xs text-muted-foreground leading-relaxed">{m.note}</p>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </CardContent>
         </Card>

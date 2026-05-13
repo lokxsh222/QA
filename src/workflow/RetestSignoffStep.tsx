@@ -28,8 +28,10 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
 import { apiUrl, bffAbsoluteUrl } from '@/apiBase';
+import { fetchJiraLinkedBugs, type JiraLinkedBugRow } from '@/api/jiraBrowse';
 import { uploadQaDataToDatabase, uploadXrayReport } from '@/api/publish';
-import { storyKeysEligibleForDbSave } from '@/lib/storyKeysEligible';
+import { listSanityRegressionItemsForStories } from '@/lib/qaPipeline';
+import { completedStoryIdsForRun, storyKeysEligibleForDbSave } from '@/lib/storyKeysEligible';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 
 const ACCENT_BTN =
@@ -40,37 +42,6 @@ type Phase = 'configure' | 'running' | 'summary';
 type RetestRunDemoPhase = 'idle' | 'running' | 'complete';
 
 type SummaryPublishPhase = 'idle' | 'publishing' | 'success';
-
-const BUG_ROWS = [
-  {
-    id: '402',
-    bugId: 'BUG-402',
-    testCase: 'TC-4: Password Confirmation Match',
-    severity: 'Medium' as const,
-    reason: 'Locator not found: #confirm_password',
-  },
-  {
-    id: '403',
-    bugId: 'BUG-403',
-    testCase: 'TC-12: API Rate Limiting',
-    severity: 'High' as const,
-    reason: 'Expected 429, got 200 OK',
-  },
-  {
-    id: '404',
-    bugId: 'BUG-404',
-    testCase: 'TC-8: Selfie Camera Access',
-    severity: 'Critical' as const,
-    reason: 'Timeout waiting for camera stream',
-  },
-];
-
-const SANITY_ITEMS = [
-  { id: 's1', label: 'TC-1: Valid user registration' },
-  { id: 's2', label: 'TC-5: User login success' },
-  { id: 's3', label: 'TC-10: View user profile' },
-  { id: 's4', label: 'TC-11: Password reset flow' },
-];
 
 type LogKind = 'run' | 'pass' | 'fail' | 'info';
 
@@ -240,6 +211,11 @@ function ExpandableStatusCard({
   );
 }
 
+function severityForBadge(s: string): 'Medium' | 'High' | 'Critical' {
+  if (s === 'High' || s === 'Critical' || s === 'Medium') return s;
+  return 'Medium';
+}
+
 function SeverityBadge({ severity }: { severity: 'Medium' | 'High' | 'Critical' }) {
   const styles = {
     Medium:
@@ -279,9 +255,30 @@ export function RetestSignoffStep({
   const sessionId = useOrchestrationStore((s) => s.sessionId);
   const jiraAccessToken = useOrchestrationStore((s) => s.jiraAccessToken);
   const primaryJiraIssueKey = useOrchestrationStore((s) => s.primaryJiraIssueKey);
+  const bulkHierarchy = useOrchestrationStore((s) => s.bulkHierarchy);
+  const jiraStories = useOrchestrationStore((s) => s.jiraStories);
+
+  const storyKeysForRetest = useMemo(() => {
+    const fromH = completedStoryIdsForRun(bulkHierarchy);
+    if (fromH.length > 0) return fromH;
+    const p = (primaryJiraIssueKey || '').trim();
+    if (p) return [p];
+    return (jiraStories || []).map((s) => s.key).filter(Boolean);
+  }, [bulkHierarchy, primaryJiraIssueKey, jiraStories]);
+
+  const retestScopeKey = useMemo(() => storyKeysForRetest.slice().sort().join('|'), [storyKeysForRetest]);
+
+  const sanityItems = useMemo(
+    () => listSanityRegressionItemsForStories(bulkHierarchy, storyKeysForRetest),
+    [bulkHierarchy, storyKeysForRetest]
+  );
+
   const [phase, setPhase] = useState<Phase>(() => (screen === 'execution' ? 'running' : 'configure'));
-  const [selectedBugs, setSelectedBugs] = useState(() => new Set(BUG_ROWS.map((r) => r.id)));
-  const [selectedSanity, setSelectedSanity] = useState(() => new Set(SANITY_ITEMS.map((s) => s.id)));
+  const [selectedBugs, setSelectedBugs] = useState(() => new Set<string>());
+  const [selectedSanity, setSelectedSanity] = useState(() => new Set<string>());
+  const [jiraBugRows, setJiraBugRows] = useState<JiraLinkedBugRow[]>([]);
+  const [bugsLoading, setBugsLoading] = useState(false);
+  const [bugsError, setBugsError] = useState<string | null>(null);
 
   const [progressPct, setProgressPct] = useState(0);
   const [visibleLogCount, setVisibleLogCount] = useState(0);
@@ -309,6 +306,45 @@ export function RetestSignoffStep({
       }
     };
   }, []);
+
+  useEffect(() => {
+    setSelectedSanity(new Set(sanityItems.map((s) => s.id)));
+  }, [sanityItems]);
+
+  useEffect(() => {
+    if (screen !== 'configure') return;
+    const keys = storyKeysForRetest.filter((k) => typeof k === 'string' && k.includes('-'));
+    if (keys.length === 0) {
+      setJiraBugRows([]);
+      setSelectedBugs(new Set());
+      setBugsError(null);
+      setBugsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setBugsLoading(true);
+    setBugsError(null);
+    void (async () => {
+      try {
+        const { bugs } = await fetchJiraLinkedBugs(keys, jiraAccessToken);
+        if (!cancelled) {
+          setJiraBugRows(bugs);
+          setSelectedBugs(new Set(bugs.map((b) => b.id)));
+        }
+      } catch (e) {
+        if (!cancelled) {
+          setBugsError(e instanceof Error ? e.message : String(e));
+          setJiraBugRows([]);
+          setSelectedBugs(new Set());
+        }
+      } finally {
+        if (!cancelled) setBugsLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [screen, retestScopeKey, jiraAccessToken]);
 
   const runStartedAtRef = useRef<number | null>(null);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -609,15 +645,34 @@ export function RetestSignoffStep({
         <Card className={cn('border-border/60 shadow-sm overflow-hidden', 'dark:border-border')}>
           <CardContent className="p-0">
             <div className="flex flex-col gap-3 border-b border-border/50 px-5 py-4 dark:border-border sm:flex-row sm:items-center sm:justify-between">
-              <h4 className="text-sm font-semibold text-foreground">Failed Test Cases &amp; Linked Bugs</h4>
+              <div className="space-y-1 min-w-0">
+                <h4 className="text-sm font-semibold text-foreground">Failed Test Cases &amp; Linked Bugs</h4>
+                <p className="text-xs text-muted-foreground leading-relaxed max-w-2xl">
+                  Bug-type Jira issues linked to your user stories
+                  {storyKeysForRetest.length === 0
+                    ? ' (no story keys in scope yet).'
+                    : storyKeysForRetest.length > 5
+                      ? ` (${storyKeysForRetest.length} in scope: ${storyKeysForRetest.slice(0, 5).join(', ')}… +${
+                          storyKeysForRetest.length - 5
+                        } more).`
+                      : ` (${storyKeysForRetest.join(', ')}).`}
+                </p>
+                {bugsLoading ? (
+                  <p className="text-xs text-muted-foreground flex items-center gap-1.5 pt-1">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden />
+                    Loading from Jira…
+                  </p>
+                ) : null}
+              </div>
               <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm">
                 <Badge variant="secondary" className="font-medium tabular-nums">
                   {bugSelectedCount} selected
                 </Badge>
                 <button
                   type="button"
-                  className="text-[#d4a574] hover:text-[#e8c088] font-medium underline-offset-4 hover:underline"
-                  onClick={() => setSelectedBugs(new Set(BUG_ROWS.map((r) => r.id)))}
+                  className="text-[#d4a574] hover:text-[#e8c088] font-medium underline-offset-4 hover:underline disabled:opacity-50"
+                  disabled={jiraBugRows.length === 0 || bugsLoading}
+                  onClick={() => setSelectedBugs(new Set(jiraBugRows.map((r) => r.id)))}
                 >
                   Select all
                 </button>
@@ -631,34 +686,59 @@ export function RetestSignoffStep({
                 </button>
               </div>
             </div>
+            {bugsError ? (
+              <p className="px-5 py-3 text-sm text-destructive border-b border-border/50 dark:border-border" role="alert">
+                {bugsError}
+              </p>
+            ) : null}
             <Table>
               <TableHeader>
                 <TableRow className="border-border/50 hover:bg-transparent dark:border-border">
                   <TableHead className="w-12 pl-5" />
                   <TableHead>Bug ID</TableHead>
+                  <TableHead className="whitespace-normal min-w-[100px]">Story</TableHead>
                   <TableHead className="whitespace-normal min-w-[160px]">Test Case</TableHead>
                   <TableHead>Severity</TableHead>
                   <TableHead className="whitespace-normal min-w-[200px]">Last Failure Reason</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {BUG_ROWS.map((row) => (
-                  <TableRow key={row.id} className="dark:border-border">
-                    <TableCell className="pl-5 align-middle">
-                      <Checkbox
-                        checked={selectedBugs.has(row.id)}
-                        onCheckedChange={() => toggleBug(row.id)}
-                        aria-label={`Select ${row.bugId}`}
-                      />
+                {bugsLoading ? (
+                  <TableRow className="dark:border-border">
+                    <TableCell colSpan={6} className="py-10 text-center text-muted-foreground text-sm">
+                      Loading linked bugs from Jira…
                     </TableCell>
-                    <TableCell className="font-medium tabular-nums text-[#d4a574]">{row.bugId}</TableCell>
-                    <TableCell className="whitespace-normal text-foreground">{row.testCase}</TableCell>
-                    <TableCell>
-                      <SeverityBadge severity={row.severity} />
-                    </TableCell>
-                    <TableCell className="whitespace-normal text-red-400/95">{row.reason}</TableCell>
                   </TableRow>
-                ))}
+                ) : jiraBugRows.length === 0 ? (
+                  <TableRow className="dark:border-border">
+                    <TableCell colSpan={6} className="py-10 text-center text-muted-foreground text-sm leading-relaxed px-6">
+                      {storyKeysForRetest.length === 0
+                        ? 'No user story keys in scope. Complete earlier steps or fetch Jira stories in setup.'
+                        : 'No Bug-type issues linked to these stories in Jira (for example via a “Relates” link). Publish failures from Execute, or link existing bugs to the story in Jira.'}
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  jiraBugRows.map((row) => (
+                    <TableRow key={row.id} className="dark:border-border">
+                      <TableCell className="pl-5 align-middle">
+                        <Checkbox
+                          checked={selectedBugs.has(row.id)}
+                          onCheckedChange={() => toggleBug(row.id)}
+                          aria-label={`Select ${row.bug_key}`}
+                        />
+                      </TableCell>
+                      <TableCell className="font-medium tabular-nums text-[#d4a574]">{row.bug_key}</TableCell>
+                      <TableCell className="whitespace-normal text-muted-foreground text-xs sm:text-sm">
+                        {row.story_key || '—'}
+                      </TableCell>
+                      <TableCell className="whitespace-normal text-foreground">{row.test_case}</TableCell>
+                      <TableCell>
+                        <SeverityBadge severity={severityForBadge(row.severity)} />
+                      </TableCell>
+                      <TableCell className="whitespace-normal text-red-400/95">{row.reason}</TableCell>
+                    </TableRow>
+                  ))
+                )}
               </TableBody>
             </Table>
           </CardContent>
@@ -672,26 +752,36 @@ export function RetestSignoffStep({
                 {sanitySelectedCount} selected
               </Badge>
             </div>
-            <ul className="space-y-3">
-              {SANITY_ITEMS.map((item) => (
-                <li key={item.id} className="flex items-start gap-3">
-                  <Checkbox
-                    id={item.id}
-                    checked={selectedSanity.has(item.id)}
-                    onCheckedChange={() => toggleSanity(item.id)}
-                    className="mt-0.5"
-                    aria-labelledby={`${item.id}-label`}
-                  />
-                  <label
-                    id={`${item.id}-label`}
-                    htmlFor={item.id}
-                    className="text-sm text-foreground cursor-pointer leading-snug"
-                  >
-                    {item.label}
-                  </label>
-                </li>
-              ))}
-            </ul>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Scenarios from generated Gherkin for the same user stories as above (deduplicated).
+            </p>
+            {sanityItems.length === 0 ? (
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                No generated scenarios found. Complete <span className="text-foreground font-medium">Generate Test Cases</span>{' '}
+                (step 3) so feature files exist for these stories.
+              </p>
+            ) : (
+              <ul className="space-y-3">
+                {sanityItems.map((item) => (
+                  <li key={item.id} className="flex items-start gap-3">
+                    <Checkbox
+                      id={item.id}
+                      checked={selectedSanity.has(item.id)}
+                      onCheckedChange={() => toggleSanity(item.id)}
+                      className="mt-0.5"
+                      aria-labelledby={`${item.id}-label`}
+                    />
+                    <label
+                      id={`${item.id}-label`}
+                      htmlFor={item.id}
+                      className="text-sm text-foreground cursor-pointer leading-snug"
+                    >
+                      {item.label}
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            )}
           </CardContent>
         </Card>
 

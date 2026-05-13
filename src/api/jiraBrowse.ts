@@ -126,6 +126,38 @@ export async function fetchJiraStories(
   return stories;
 }
 
+export interface JiraLinkedBugRow {
+  id: string;
+  bug_key: string;
+  story_key: string;
+  test_case: string;
+  severity: string;
+  reason: string;
+}
+
+export async function fetchJiraLinkedBugs(
+  storyKeys: string[],
+  accessToken: string | null
+): Promise<{ bugs: JiraLinkedBugRow[]; jiraConfigured: boolean }> {
+  const resp = await jiraFetch('/api/jira/linked-bugs', accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ story_keys: storyKeys }),
+  });
+  const data = (await resp.json().catch(() => ({}))) as {
+    bugs?: JiraLinkedBugRow[];
+    jira_configured?: boolean;
+    detail?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(typeof data.detail === 'string' ? data.detail : 'Failed to load linked bugs from Jira');
+  }
+  return {
+    bugs: Array.isArray(data.bugs) ? data.bugs : [],
+    jiraConfigured: Boolean(data.jira_configured),
+  };
+}
+
 export async function fetchJiraIssue(issueKey: string, accessToken: string | null): Promise<Record<string, unknown>> {
   const resp = await jiraFetch(`/api/jira/issue/${encodeURIComponent(issueKey)}`, accessToken);
   const data = await resp.json().catch(() => ({}));

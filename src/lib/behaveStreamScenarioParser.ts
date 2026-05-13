@@ -1,5 +1,12 @@
 /** Live Behave stdout/stderr → scenario pass/fail counts (from QA-Agent-Frontend ExecuteStepPanel). */
 
+export function buildScenarioLabel(featureName: string, scenarioTitle: string): string {
+  const f = featureName.trim();
+  const s = scenarioTitle.trim();
+  if (f && s) return `${f} — ${s}`;
+  return s || f || 'Scenario';
+}
+
 type ScenarioStreamState = {
   active: boolean;
   scenarioFailed: boolean;
@@ -12,6 +19,14 @@ type ScenarioStreamState = {
    * When hierarchy over-counts, this reconciles queue/progress with actual execution.
    */
   summaryScenarioCap: number;
+  /** Last Feature: title seen in the stream (Behave often prefixes lines with "Running:"). */
+  lastFeatureName: string;
+  /** Title of the scenario currently open (from Scenario: / Scenario Outline:). */
+  currentScenarioTitle: string;
+  /** Scenario labels completed with pass (same order as Behave ran when parseable). */
+  passedScenarioLabels: string[];
+  /** Scenario labels completed with fail. */
+  failedScenarioLabels: string[];
 };
 
 function applySummaryLineOverrides(trimmed: string, state: ScenarioStreamState) {
@@ -72,14 +87,21 @@ export function createScenarioParser() {
     completedFail: 0,
     stepPulse: false,
     summaryScenarioCap: 0,
+    lastFeatureName: '',
+    currentScenarioTitle: '',
+    passedScenarioLabels: [],
+    failedScenarioLabels: [],
   };
 
   const closeCurrentScenario = () => {
     if (!state.active) return;
+    const label = buildScenarioLabel(state.lastFeatureName, state.currentScenarioTitle);
     if (state.scenarioFailed) {
       state.completedFail += 1;
+      state.failedScenarioLabels.push(label);
     } else {
       state.completedPass += 1;
+      state.passedScenarioLabels.push(label);
     }
     state.active = false;
     state.scenarioFailed = false;
@@ -94,11 +116,19 @@ export function createScenarioParser() {
       state.summaryScenarioCap = Math.max(state.summaryScenarioCap, summaryTotal);
     }
 
-    if (/^\s*(Scenario|Scenario Outline)\s*:/.test(trimmed)) {
+    const featureMatch = trimmed.match(/\bFeature\s*:\s*(.+)$/i);
+    if (featureMatch) {
+      const name = featureMatch[1].trim();
+      if (name) state.lastFeatureName = name;
+    }
+
+    const scenarioMatch = trimmed.match(/\b(?:Scenario|Scenario Outline)\s*:\s*(.+)$/i);
+    if (scenarioMatch) {
       closeCurrentScenario();
       state.active = true;
       state.scenarioFailed = false;
       state.stepPulse = false;
+      state.currentScenarioTitle = scenarioMatch[1].trim();
       return;
     }
 

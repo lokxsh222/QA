@@ -7,9 +7,14 @@ import { apiUrl } from '@/apiBase';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { streamRunTests } from '@/api/runTests';
 import { fetchLatestReport } from '@/api/reports';
-import { aggregateScenarioStats, getBehaveFeatureList, mergeTestExecutionIntoHierarchy } from '@/lib/behaveReport';
-import { aggregateScenarioCountForStory } from '@/lib/qaPipeline';
-import { createScenarioParser } from '@/lib/behaveStreamScenarioParser';
+import {
+  aggregateScenarioStats,
+  getBehaveFeatureList,
+  listScenarioLabelsFromBehaveReport,
+  mergeTestExecutionIntoHierarchy,
+} from '@/lib/behaveReport';
+import { aggregateScenarioCountForStory, listPlannedScenarioLabelsForStory } from '@/lib/qaPipeline';
+import { createScenarioParser, buildScenarioLabel } from '@/lib/behaveStreamScenarioParser';
 import { completedStoryIdsForRun } from '@/lib/storyKeysEligible';
 import { publishFailedBugsToJira } from '@/api/publish';
 
@@ -51,13 +56,24 @@ interface EpicLogLine {
   msg: string;
 }
 
-const MOCK_PASSED_LABELS = [
-  'Password Match',
-  'OTP expiry boundary',
-  'Apple Login Missing Email',
-  'Lockout after 3 failures',
-  'TC-PAY-011 · Happy-path refund',
-];
+function normScenarioLabel(s: string): string {
+  return s.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function runningLabelFromParserState(st: {
+  active: boolean;
+  stepPulse: boolean;
+  lastFeatureName: string;
+  currentScenarioTitle: string;
+}): string | null {
+  if (st.active && (st.currentScenarioTitle || st.lastFeatureName)) {
+    return buildScenarioLabel(st.lastFeatureName, st.currentScenarioTitle);
+  }
+  if (st.stepPulse && st.currentScenarioTitle) {
+    return buildScenarioLabel(st.lastFeatureName, st.currentScenarioTitle);
+  }
+  return null;
+}
 
 interface FailedRow {
   id: string;
@@ -221,6 +237,9 @@ export function ExecuteTestSuiteStep({
   const [passedCountDisplay, setPassedCountDisplay] = useState(0);
   const [failedCountDisplay, setFailedCountDisplay] = useState(0);
   const [failedRows, setFailedRows] = useState<FailedRow[]>([]);
+  const [passedDetailLabels, setPassedDetailLabels] = useState<string[]>([]);
+  const [liveFailedLabels, setLiveFailedLabels] = useState<string[]>([]);
+  const [runningScenarioLabel, setRunningScenarioLabel] = useState<string | null>(null);
   const [retryLogLines, setRetryLogLines] = useState<{ epicKey: string; msg: string }[]>([]);
   const [publishPhase, setPublishPhase] = useState<PublishPhase>('idle');
   const [publishError, setPublishError] = useState<string | null>(null);
@@ -306,22 +325,38 @@ export function ExecuteTestSuiteStep({
     return statsScenarioTotal;
   }, [hierarchyScenarioTotal, statsScenarioTotal]);
 
-  const runningCount = isRunning ? parserRunning : 0;
+  const plannedScenarioLabels = useMemo(
+    () => listPlannedScenarioLabelsForStory(bulkHierarchy, resolvedRunStoryId),
+    [bulkHierarchy, resolvedRunStoryId]
+  );
+
+  const queuedScenarioLabels = useMemo(() => {
+    if (queuedCount <= 0) return [];
+    if (!plannedScenarioLabels.length) return [];
+    const done = new Set<string>();
+    for (const x of passedDetailLabels) done.add(normScenarioLabel(x));
+    for (const x of liveFailedLabels) done.add(normScenarioLabel(x));
+    for (const f of failedRows) done.add(normScenarioLabel(f.title));
+    const running = runningScenarioLabel ? normScenarioLabel(runningScenarioLabel) : '';
+    return plannedScenarioLabels.filter((l) => {
+      const n = normScenarioLabel(l);
+      return !done.has(n) && n !== running;
+    });
+  }, [
+    queuedCount,
+    plannedScenarioLabels,
+    passedDetailLabels,
+    liveFailedLabels,
+    failedRows,
+    runningScenarioLabel,
+  ]);
 
   const groupedLogs = useMemo(() => {
     if (liveFlat.length > 0) return groupLinesForDisplay(liveFlat);
     return [];
   }, [liveFlat]);
 
-  const passedLineLabels = useMemo(
-    () => liveFlat.filter((l) => l.kind === 'pass').map((l) => l.msg),
-    [liveFlat]
-  );
-
-  const queuedLineLabels = useMemo(() => {
-    const n = Math.min(queuedCount, 20);
-    return Array.from({ length: n }, (_, i) => `Pending scenario slot ${i + 1}`);
-  }, [queuedCount]);
+  const runningCount = isRunning ? parserRunning : 0;
 
   const handleStartExecution = () => {
     runAbortRef.current?.abort();
@@ -333,6 +368,9 @@ export function ExecuteTestSuiteStep({
     setPassedCountDisplay(0);
     setFailedCountDisplay(0);
     setFailedRows([]);
+    setPassedDetailLabels([]);
+    setLiveFailedLabels([]);
+    setRunningScenarioLabel(null);
     setRetryLogLines([]);
     setLiveFlat([]);
     setParserRunning(0);
@@ -406,6 +444,9 @@ export function ExecuteTestSuiteStep({
             setPassedCountDisplay(st.completedPass);
             setFailedCountDisplay(st.completedFail);
             setParserRunning(run);
+            setPassedDetailLabels([...st.passedScenarioLabels]);
+            setLiveFailedLabels([...st.failedScenarioLabels]);
+            setRunningScenarioLabel(runningLabelFromParserState(st));
             if (cap > 0) {
               setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
             } else {
@@ -430,6 +471,9 @@ export function ExecuteTestSuiteStep({
         setFailedCountDisplay(st.completedFail);
         setParserRunning(0);
         setQueuedCount(0);
+        setPassedDetailLabels([...st.passedScenarioLabels]);
+        setLiveFailedLabels([...st.failedScenarioLabels]);
+        setRunningScenarioLabel(null);
 
         const report = await fetchLatestReport(sessionId);
         if (report) {
@@ -441,6 +485,8 @@ export function ExecuteTestSuiteStep({
           }
           const agg = aggregateScenarioStats(features);
           setFailedRows(failedRowsFromReport(report));
+          setPassedDetailLabels(listScenarioLabelsFromBehaveReport(report, 'passed'));
+          setLiveFailedLabels([]);
           setPassedCountDisplay(agg.passed);
           setFailedCountDisplay(agg.failed);
         }
@@ -462,6 +508,9 @@ export function ExecuteTestSuiteStep({
         setProgressPct(0);
         setQueuedCount(0);
         setParserRunning(0);
+        setPassedDetailLabels([]);
+        setLiveFailedLabels([]);
+        setRunningScenarioLabel(null);
         setPhase('complete');
       }
     })();
@@ -478,6 +527,9 @@ export function ExecuteTestSuiteStep({
     setPassedCountDisplay(0);
     setFailedCountDisplay(0);
     setFailedRows([]);
+    setPassedDetailLabels([]);
+    setLiveFailedLabels([]);
+    setRunningScenarioLabel(null);
     setRetryLogLines([]);
     setLiveFlat([]);
     setParserRunning(0);
@@ -770,19 +822,41 @@ export function ExecuteTestSuiteStep({
               defaultOpen={false}
               className="bg-zinc-800/80 text-zinc-100 dark:bg-zinc-900/90"
             >
-              {queuedLineLabels.map((s, i) => (
-                <div key={i} className="text-zinc-300 py-0.5 border-b border-white/5 last:border-0 truncate" title={s}>
+              {queuedScenarioLabels.map((s, i) => (
+                <div key={`${s}-${i}`} className="text-zinc-300 py-0.5 border-b border-white/5 last:border-0 truncate" title={s}>
                   · {s}
                 </div>
               ))}
+              {queuedCount > 0 && queuedScenarioLabels.length === 0 ? (
+                <p className="text-zinc-400 py-1 text-xs leading-relaxed">
+                  Scenario names are listed here when they exist in your generated Gherkin for this story. Until then, use the
+                  live log — the queue count still reflects progress.
+                </p>
+              ) : null}
               {queuedCount === 0 && <p className="text-zinc-500 py-1">Nothing queued.</p>}
             </ExpandableStatusCard>
 
-            <div className="rounded-lg px-4 py-3 border border-white/5 bg-blue-950/70 text-blue-200 border-blue-800/30">
-              <p className="text-[11px] font-semibold uppercase tracking-wide opacity-90">Running</p>
-              <p className="mt-1 text-2xl font-bold tabular-nums">{runningCount}</p>
-              <p className="text-[10px] text-blue-300/80 mt-1">Scenarios currently executing (from live log)</p>
-            </div>
+            <ExpandableStatusCard
+              label="Running"
+              value={runningCount}
+              defaultOpen={false}
+              className="bg-blue-950/70 text-blue-200 border-blue-800/30"
+            >
+              {runningCount > 0 && runningScenarioLabel ? (
+                <div className="text-blue-100/95 py-0.5 border-b border-blue-900/30 last:border-0 truncate" title={runningScenarioLabel}>
+                  ▶ {runningScenarioLabel}
+                </div>
+              ) : null}
+              {runningCount > 0 && !runningScenarioLabel ? (
+                <p className="text-blue-300/85 py-1 text-xs leading-relaxed">
+                  A scenario is executing; the name appears when Behave logs a Scenario line.
+                </p>
+              ) : null}
+              {runningCount === 0 ? (
+                <p className="text-blue-400/80 py-1 text-xs">No scenario is active right now.</p>
+              ) : null}
+              <p className="text-[10px] text-blue-300/70 mt-1">From the live execution stream</p>
+            </ExpandableStatusCard>
 
             <ExpandableStatusCard
               label="Passed scenarios"
@@ -790,14 +864,17 @@ export function ExecuteTestSuiteStep({
               defaultOpen={false}
               className="bg-emerald-950/55 text-emerald-300 border-emerald-800/25"
             >
-              {(passedLineLabels.length > 0
-                ? passedLineLabels.slice(-24)
-                : MOCK_PASSED_LABELS.slice(0, Math.min(passedCountDisplay, MOCK_PASSED_LABELS.length))
-              ).map((s, i) => (
-                <div key={i} className="text-emerald-200/90 py-0.5 border-b border-emerald-900/30 last:border-0">
+              {passedDetailLabels.map((s, i) => (
+                <div key={`${s}-${i}`} className="text-emerald-200/90 py-0.5 border-b border-emerald-900/30 last:border-0 truncate" title={s}>
                   ✓ {s}
                 </div>
               ))}
+              {passedCountDisplay > 0 && passedDetailLabels.length === 0 ? (
+                <p className="text-emerald-400/85 py-1 text-xs leading-relaxed">
+                  Pass counts are updating from Behave; scenario titles will appear as each scenario completes or when the
+                  JSON report loads.
+                </p>
+              ) : null}
               {passedCountDisplay === 0 && <p className="text-emerald-500/80 py-1">No passes yet.</p>}
             </ExpandableStatusCard>
 
@@ -828,12 +905,34 @@ export function ExecuteTestSuiteStep({
                   </Button>
                 </div>
               ))}
-              {failedCountDisplay > 0 && failedRows.length === 0 && (
+              {failedRows.length === 0 &&
+                liveFailedLabels.map((title, i) => (
+                  <div
+                    key={`live-fail-${i}-${title}`}
+                    className="flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-red-900/25 last:border-0"
+                  >
+                    <span className="text-red-100/95 min-w-0 truncate" title={title}>
+                      <span className="font-mono text-[10px] text-red-400">live</span> · {title}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled
+                      className="h-7 text-[10px] gap-1 border-red-500/40 text-red-100/60 shrink-0"
+                      title="Retry is available after the Behave JSON report is available"
+                    >
+                      <RotateCcw className="h-3 w-3" aria-hidden />
+                      Retry
+                    </Button>
+                  </div>
+                ))}
+              {failedCountDisplay > 0 && failedRows.length === 0 && liveFailedLabels.length === 0 && (
                 <p className="text-red-200/80 py-1 text-xs leading-relaxed">
                   Failures are counted from the run summary — open the Live Execution Log above for details.
                 </p>
               )}
-              {failedCountDisplay === 0 && failedRows.length === 0 && (
+              {failedCountDisplay === 0 && failedRows.length === 0 && liveFailedLabels.length === 0 && (
                 <p className="text-red-400/70 py-1">No failures.</p>
               )}
             </ExpandableStatusCard>
