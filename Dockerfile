@@ -113,8 +113,9 @@ ENV API_BASE_URL=${API_BASE_URL} \
 
 RUN npm run build
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD curl -f http://localhost:8080/ || exit 1
+# App is served under /frontend/ (vite.config.ts base). Hitting / returns 404 and fails `curl -f`, which kills the task.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/frontend/ || exit 1
 
 EXPOSE 8080
 
