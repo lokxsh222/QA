@@ -455,7 +455,7 @@ pipeline {
 def getBranchEnvironment() {
     def branch = env.BRANCH_NAME
 
-    if (branch == 'QA-Agent_frontend') {
+    if (branch == 'QA-Agent-Frontend') {
         return [
             environment: 'dev',
             resourceGroup: 'rg-phtnai-dev',
