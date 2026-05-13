@@ -47,41 +47,76 @@
 
 
 # ---------- Build Stage ----------
-FROM node:22-alpine AS build
+# FROM node:22-alpine AS build
+
+# WORKDIR /app
+
+# # Copy only dependency files first (for caching)
+# COPY package.json package-lock.json ./
+
+# # Install dependencies
+# RUN npm ci --unsafe-perm
+
+# # Copy remaining source code
+# COPY . .
+
+# # Fix binary permissions (tsc issue)
+# RUN chmod -R 755 node_modules/.bin
+
+# # Build the app
+# RUN npm run build
+
+
+# # ---------- Runtime Stage ----------
+# FROM nginx:1.27-alpine
+
+# # Copy nginx config
+# COPY nginx.conf /etc/nginx/conf.d/default.conf
+
+# # Copy built app from build stage
+# COPY --from=build /app/dist /usr/share/nginx/html/frontend
+
+# # Expose port
+# EXPOSE 8080
+
+# # Health check
+# HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+#     CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+
+# # Start nginx
+# CMD ["nginx", "-g", "daemon off;"]
+
+FROM node:20-alpine
 
 WORKDIR /app
 
-# Copy only dependency files first (for caching)
-COPY package.json package-lock.json ./
+ENV NODE_ENV=production \
+    PORT=8080 \
+    BASE_PATH=/
 
-# Install dependencies
-RUN npm ci --unsafe-perm
+RUN apk add --no-cache curl
 
-# Copy remaining source code
+COPY package.json ./
+
+RUN npm install --production=false
+
 COPY . .
 
-# Fix binary permissions (tsc issue)
-RUN chmod -R 755 node_modules/.bin
+RUN chmod +x docker-entrypoint.sh
 
-# Build the app
+# Baked into the client by Vite during this step. Override per env: docker build --build-arg API_BASE_URL=https://other-backend... .
+# On Azure Container Apps, runtime env `API_BASE_URL` still overrides this for api-runtime-config.json (see docker-entrypoint.sh).
+ARG API_BASE_URL=https://qa-agent-backend.wonderfulmeadow-636ac82e.centralus.azurecontainerapps.io
+ARG VITE_API_BASE_URL=
+ENV API_BASE_URL=${API_BASE_URL} \
+    VITE_API_BASE_URL=${VITE_API_BASE_URL}
+
 RUN npm run build
 
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD curl -f http://localhost:8080/ || exit 1
 
-# ---------- Runtime Stage ----------
-FROM nginx:1.27-alpine
-
-# Copy nginx config
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-
-# Copy built app from build stage
-COPY --from=build /app/dist /usr/share/nginx/html/frontend
-
-# Expose port
 EXPOSE 8080
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
-
-# Start nginx
-CMD ["nginx", "-g", "daemon off;"]
+ENTRYPOINT ["./docker-entrypoint.sh"]
+CMD ["npm", "run", "serve"]
