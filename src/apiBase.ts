@@ -2,12 +2,23 @@
  * BFF URL helpers — parity with QA-Agent-Frontend/src/apiBase.js
  */
 
-const raw = import.meta.env.VITE_API_BASE ? String(import.meta.env.VITE_API_BASE) : '';
-export const API_BASE = raw.replace(/\/$/, '');
+/** Azure ACA QA backend; used in production builds when VITE_* env vars are unset. */
+const HARDCODED_ACA_BFF_ORIGIN =
+  'https://qa-agent-backend.wonderfulmeadow-636ac82e.centralus.azurecontainerapps.io';
 
-const BFF_ORIGIN = String(import.meta.env.VITE_BFF_ORIGIN || '')
-  .trim()
-  .replace(/\/$/, '');
+function trimOrigin(v: string): string {
+  return v.trim().replace(/\/$/, '');
+}
+
+const rawFromEnv = import.meta.env.VITE_API_BASE ? trimOrigin(String(import.meta.env.VITE_API_BASE)) : '';
+export const API_BASE = rawFromEnv || (import.meta.env.PROD ? HARDCODED_ACA_BFF_ORIGIN : '');
+
+const BFF_ORIGIN = (() => {
+  const fromEnv = import.meta.env.VITE_BFF_ORIGIN ? trimOrigin(String(import.meta.env.VITE_BFF_ORIGIN)) : '';
+  if (fromEnv) return fromEnv;
+  if (import.meta.env.PROD) return HARDCODED_ACA_BFF_ORIGIN;
+  return '';
+})();
 
 const PROXY_BFF = String(import.meta.env.VITE_PROXY_TARGET || '')
   .trim()

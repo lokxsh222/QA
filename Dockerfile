@@ -15,15 +15,21 @@ RUN npm ci
 
 COPY . .
 
-ARG API_BASE_URL=https://qa-agent-backend.wonderfulmeadow-636ac82e.centralus.azurecontainerapps.io
-ARG VITE_API_BASE_URL=
-ENV API_BASE_URL=${API_BASE_URL} \
-    VITE_API_BASE_URL=${VITE_API_BASE_URL}
+ARG ACA_QA_BACKEND_URL=https://qa-agent-backend.wonderfulmeadow-636ac82e.centralus.azurecontainerapps.io
+ARG VITE_API_BASE=
+ARG VITE_BFF_ORIGIN=${ACA_QA_BACKEND_URL}
+ARG API_BASE_URL=${ACA_QA_BACKEND_URL}
+ENV VITE_API_BASE=${VITE_API_BASE} \
+    VITE_BFF_ORIGIN=${VITE_BFF_ORIGIN} \
+    API_BASE_URL=${API_BASE_URL}
 
 RUN npm run build
 
 # ---------- runtime ----------
 FROM nginx:1.27-alpine
+
+ARG API_BASE_URL=https://qa-agent-backend.wonderfulmeadow-636ac82e.centralus.azurecontainerapps.io
+ENV API_BASE_URL=${API_BASE_URL}
 
 RUN apk add --no-cache curl jq
 
