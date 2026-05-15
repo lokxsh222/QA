@@ -8,7 +8,6 @@ import {
   ChevronRight,
   ChevronLeft,
   LogOut,
-  Bug,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { cn } from '@/lib/utils';
@@ -16,14 +15,13 @@ import { AppBrandWordmark } from '@/components/AppBrandWordmark';
 import { APP_DISPLAY_NAME } from '@/lib/appDisplayName';
 import { useUserStore } from '@/store/userStore';
 
-const LOGO_DARK_THEME = '/phtn-logo-dark-theme.svg';
-const LOGO_LIGHT_THEME = '/phtn-logo-light-theme.svg';
+const LOGO_DARK_THEME = `${import.meta.env.BASE_URL}phtn-logo-dark-theme.svg`;
+const LOGO_LIGHT_THEME = `${import.meta.env.BASE_URL}phtn-logo-light-theme.svg`;
 
 export type NavRoute =
   | 'dashboard'
   | 'projects'
   | 'execute-workflow'
-  | 'defect-retesting'
   | 'settings';
 
 interface MainSidebarProps {
@@ -36,7 +34,6 @@ const NAV_ITEMS: { id: NavRoute; label: string; icon: LucideIcon }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'projects', label: 'Projects', icon: FolderKanban },
   { id: 'execute-workflow', label: 'Execute Workflow', icon: Play },
-  { id: 'defect-retesting', label: 'Defect Retesting', icon: Bug },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 

@@ -3,7 +3,12 @@ import { apiUrl, newId } from '@/apiBase';
 export interface StreamRunTestsOptions {
   sessionId: string;
   apiBaseUrl: string;
+  /** Legacy single-story hint for run metadata when `storyIds` is omitted. */
   storyId?: string;
+  /** When set and non-empty, Behave runs only these session story folders (scoped execution). */
+  storyIds?: string[];
+  /** When set and non-empty, Behave gets `-n` for each (scenario name substring). */
+  scenarioNames?: string[];
   onLog?: (channel: 'stdout' | 'stderr', line: string) => void;
   signal?: AbortSignal;
 }
@@ -17,16 +22,25 @@ function yieldMacrotask(): Promise<void> {
 
 /** NDJSON stream from `POST /api/qa/run-tests/stream` (parity with QA-Agent-Frontend App.jsx). */
 export async function streamRunTests(opts: StreamRunTestsOptions): Promise<{ returncode: number; stdout: string; stderr: string }> {
-  const { sessionId, apiBaseUrl, storyId, onLog, signal } = opts;
+  const { sessionId, apiBaseUrl, storyId, storyIds, scenarioNames, onLog, signal } = opts;
+  const body: Record<string, unknown> = {
+    task_id: newId(),
+    api_base_url: apiBaseUrl,
+    session_id: sessionId,
+  };
+  if (storyIds && storyIds.length > 0) {
+    body.story_ids = storyIds;
+  }
+  if (scenarioNames && scenarioNames.length > 0) {
+    body.scenario_names = scenarioNames;
+  }
+  if ((storyId || '').trim()) {
+    body.story_id = storyId!.trim();
+  }
   const res = await fetch(apiUrl('/api/qa/run-tests/stream'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      task_id: newId(),
-      api_base_url: apiBaseUrl,
-      session_id: sessionId,
-      story_id: storyId,
-    }),
+    body: JSON.stringify(body),
     signal,
   });
 

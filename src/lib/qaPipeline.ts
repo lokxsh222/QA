@@ -241,6 +241,29 @@ export function listSanityRegressionItemsForStories(
   return out;
 }
 
+/** Scenario titles for Behave `-n` from checked sanity rows (`Feature — Scenario` labels). */
+export function scenarioNamesFromSanitySelection(
+  sanityItems: { id: string; label: string }[],
+  sanityIds: string[]
+): string[] {
+  const pick = new Set(sanityIds);
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const item of sanityItems) {
+    if (!pick.has(item.id)) continue;
+    const label = (item.label || '').trim();
+    const sep = ' — ';
+    const scenarioPart = label.includes(sep) ? label.split(sep).slice(1).join(sep).trim() : label;
+    const name = scenarioPart || label;
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(name);
+  }
+  return names;
+}
+
 export interface ScenarioFileRef {
   storyId: string;
   fileName: string;

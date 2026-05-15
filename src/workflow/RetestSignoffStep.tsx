@@ -23,14 +23,37 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
-import { apiUrl, bffAbsoluteUrl } from '@/apiBase';
-import { fetchJiraLinkedBugs, type JiraLinkedBugRow } from '@/api/jiraBrowse';
+import { bffAbsoluteUrl } from '@/apiBase';
+import { fetchLatestReport } from '@/api/reports';
+import { streamRunTests } from '@/api/runTests';
+import { fetchJiraLinkedBugs, postJiraIssueComment, type JiraLinkedBugRow } from '@/api/jiraBrowse';
 import { uploadQaDataToDatabase, uploadXrayReport } from '@/api/publish';
-import { listSanityRegressionItemsForStories } from '@/lib/qaPipeline';
+import {
+  aggregateScenarioStats,
+  filterBehaveFeaturesForStory,
+  getBehaveFeatureList,
+  listScenarioLabelsFromBehaveReport,
+  mergeTestExecutionIntoHierarchy,
+} from '@/lib/behaveReport';
+import { createScenarioParser, buildScenarioLabel } from '@/lib/behaveStreamScenarioParser';
+import {
+  aggregateScenarioCountForStory,
+  listPlannedScenarioLabelsForStory,
+  listSanityRegressionItemsForStories,
+  scenarioNamesFromSanitySelection,
+} from '@/lib/qaPipeline';
 import { completedStoryIdsForRun, storyKeysEligibleForDbSave } from '@/lib/storyKeysEligible';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 
@@ -39,9 +62,20 @@ const ACCENT_BTN =
 
 type Phase = 'configure' | 'running' | 'summary';
 
-type RetestRunDemoPhase = 'idle' | 'running' | 'complete';
+type ExecSubphase = 'idle' | 'running' | 'complete';
 
-type SummaryPublishPhase = 'idle' | 'publishing' | 'success';
+type StoryPublishPhase = 'idle' | 'publishing' | 'success';
+
+type BulkPublishModalState =
+  | { phase: 'closed' }
+  | { phase: 'working'; finished: number; total: number; activeKey: string }
+  | {
+      phase: 'done';
+      published: number;
+      totalAttempted: number;
+      failed: { storyKey: string; error: string }[];
+      commentFailed: { storyKey: string; error: string }[];
+    };
 
 type LogKind = 'run' | 'pass' | 'fail' | 'info';
 
@@ -51,92 +85,11 @@ interface EpicLogLine {
   msg: string;
 }
 
-interface EpicExecutionBlock {
-  epicKey: string;
-  epicTitle: string;
-  lines: EpicLogLine[];
-}
-
-/** Retest monitor — same epic-grouped log shape as Execute Test Suite. */
-const RETEST_EPICS: EpicExecutionBlock[] = [
-  {
-    epicKey: 'BUG-RET',
-    epicTitle: 'Failed bug retests',
-    lines: [
-      { t: '16:02:01.102', kind: 'info', msg: 'Playwright 1.48 · chromium · QA env · retest worker' },
-      { t: '16:02:01.880', kind: 'run', msg: 'Re-running TC-4: Password Confirmation Match' },
-      { t: '16:02:02.410', kind: 'pass', msg: 'TC-4 PASSED on retry attempt 1' },
-      { t: '16:02:02.900', kind: 'run', msg: 'Re-running TC-12: API Rate Limiting' },
-      { t: '16:02:03.760', kind: 'pass', msg: 'TC-12 PASSED on retry attempt 1' },
-      { t: '16:02:04.120', kind: 'run', msg: 'Re-running TC-8: Selfie Camera Access' },
-      { t: '16:02:05.330', kind: 'fail', msg: 'TC-8 · camera mock timeout (retry eligible)' },
-    ],
-  },
-  {
-    epicKey: 'SANITY',
-    epicTitle: 'Sanity & regression',
-    lines: [
-      { t: '16:02:06.010', kind: 'info', msg: 'Queued downstream sanity slice…' },
-      { t: '16:02:06.400', kind: 'run', msg: 'Running: TC-1 Valid user registration' },
-      { t: '16:02:07.050', kind: 'pass', msg: 'TC-1 Valid user registration' },
-      { t: '16:02:07.200', kind: 'run', msg: 'Running: TC-5 User login success' },
-      { t: '16:02:07.880', kind: 'pass', msg: 'TC-5 User login success' },
-      { t: '16:02:08.020', kind: 'run', msg: 'Running: TC-10 View user profile' },
-      { t: '16:02:08.640', kind: 'pass', msg: 'TC-10 View user profile' },
-      { t: '16:02:08.800', kind: 'run', msg: 'Running: TC-11 Password reset flow' },
-      { t: '16:02:09.420', kind: 'pass', msg: 'TC-11 Password reset flow' },
-    ],
-  },
-];
-
-const FLAT_RETEST_LINES = RETEST_EPICS.flatMap((e) =>
-  e.lines.map((line) => ({
-    ...line,
-    epicKey: e.epicKey,
-    epicTitle: e.epicTitle,
-  }))
-);
-
-/** Demo milestones — applied on the same timer cadence as Execute Test Suite. */
-const RETEST_RUN_MILESTONES = [
-  { progress: 14, logs: 3, queued: 5, passed: 1, failed: 0 },
-  { progress: 32, logs: 6, queued: 4, passed: 2, failed: 0 },
-  { progress: 54, logs: 9, queued: 3, passed: 4, failed: 1 },
-  { progress: 76, logs: 12, queued: 2, passed: 5, failed: 1 },
-  { progress: 94, logs: 14, queued: 1, passed: 5, failed: 1 },
-  { progress: 100, logs: FLAT_RETEST_LINES.length, queued: 0, passed: 6, failed: 1 },
-] as const;
-
-/** Timed cadence matches Execute Test Suite demo (~1.4s to completion). */
-const RETEST_MILESTONE_MS = [0, 180, 420, 720, 1000, 1250] as const;
-
-const MOCK_RETEST_QUEUED_LABELS = [
-  'TC-8 · Selfie Camera Access (retry pending)',
-  'TC-REG-040 · Guest checkout smoke',
-  'TC-KYC-022 · Document re-upload',
-  'TC-PAY-019 · Partial capture',
-  'TC-NOTIF-003 · Email bounce handling',
-  'TC-ADM-011 · Role permission matrix',
-];
-
-const MOCK_RETEST_PASSED_LABELS = [
-  'TC-4 PASSED on retry attempt 1',
-  'TC-12 PASSED on retry attempt 1',
-  'TC-1 Valid user registration',
-  'TC-5 User login success',
-  'TC-10 View user profile',
-  'TC-11 Password reset flow',
-];
-
 interface FailedRow {
   id: string;
   title: string;
   retryCount: number;
 }
-
-const INITIAL_RETEST_FAILED: FailedRow[] = [
-  { id: 'TC-8', title: 'Selfie Camera Access · camera mock timeout', retryCount: 0 },
-];
 
 function formatElapsed(ms: number): string {
   if (ms <= 0) return '0:00';
@@ -147,20 +100,95 @@ function formatElapsed(ms: number): string {
   return `${m}:${s.toString().padStart(2, '0')}.${cs}`;
 }
 
-function groupRetestLinesForDisplay(
-  visibleCount: number
-): { epicKey: string; epicTitle: string; lines: EpicLogLine[] }[] {
-  const slice = FLAT_RETEST_LINES.slice(0, visibleCount);
+function formatLogTime(): string {
+  const d = new Date();
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${Math.floor(d.getMilliseconds() / 10)
+    .toString()
+    .padStart(2, '0')}`;
+}
+
+function inferLogKind(line: string, channel: 'stdout' | 'stderr'): LogKind {
+  const l = line.toLowerCase();
+  if (channel === 'stderr') return l.includes('error') || l.includes('traceback') ? 'fail' : 'info';
+  if (/\.\.\.\s+failed|\bassertionerror\b|\bassert\s+false\b/i.test(line)) return 'fail';
+  if (/\.\.\.\s+passed|\bpassed\b/i.test(line) && /scenario|feature|step/i.test(l)) return 'pass';
+  if (/scenario|feature|running|\bwhen\b|\bgiven\b|\bthen\b/i.test(l)) return 'run';
+  return 'info';
+}
+
+function lineForScenarioParser(raw: string): string {
+  const t = raw.trim();
+  if (!t.startsWith('{')) return raw;
+  try {
+    const o = JSON.parse(t) as Record<string, unknown>;
+    for (const k of ['message', 'msg', 'text', 'line', 'body']) {
+      const v = o[k];
+      if (typeof v === 'string' && v.trim()) return v;
+    }
+  } catch {
+    /* ignore */
+  }
+  return raw;
+}
+
+function normScenarioLabel(s: string): string {
+  return s.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function runningLabelFromParserState(st: {
+  active: boolean;
+  stepPulse: boolean;
+  lastFeatureName: string;
+  currentScenarioTitle: string;
+}): string | null {
+  if (st.active && (st.currentScenarioTitle || st.lastFeatureName)) {
+    return buildScenarioLabel(st.lastFeatureName, st.currentScenarioTitle);
+  }
+  if (st.stepPulse && st.currentScenarioTitle) {
+    return buildScenarioLabel(st.lastFeatureName, st.currentScenarioTitle);
+  }
+  return null;
+}
+
+function failedRowsFromReport(report: unknown): FailedRow[] {
+  const features = getBehaveFeatureList(report);
+  const rows: FailedRow[] = [];
+  let n = 0;
+  for (const feature of features) {
+    const f = feature as {
+      name?: string;
+      elements?: { type?: string; name?: string; status?: string }[];
+    };
+    for (const el of f.elements || []) {
+      if (el.type === 'background') continue;
+      if (!el.name) continue;
+      const st = (el.status || '').toLowerCase();
+      if (st !== 'failed' && st !== 'error') continue;
+      n += 1;
+      rows.push({
+        id: `SC-${n}`,
+        title: `${f.name || 'Feature'} — ${el.name}`,
+        retryCount: 0,
+      });
+    }
+  }
+  return rows;
+}
+
+type FlatLogRow = { epicKey: string; epicTitle: string; t: string; kind: LogKind; msg: string };
+
+function groupLinesForDisplay(flat: FlatLogRow[]) {
   const order: string[] = [];
   const bucket = new Map<string, { epicTitle: string; lines: EpicLogLine[] }>();
 
-  for (const row of slice) {
-    const { epicKey, epicTitle, ...line } = row;
+  for (const row of flat) {
+    const { epicKey, epicTitle, t, kind, msg } = row;
     if (!bucket.has(epicKey)) {
       order.push(epicKey);
       bucket.set(epicKey, { epicTitle, lines: [] });
     }
-    bucket.get(epicKey)!.lines.push(line);
+    bucket.get(epicKey)!.lines.push({ t, kind, msg });
   }
 
   return order.map((k) => ({
@@ -168,6 +196,183 @@ function groupRetestLinesForDisplay(
     epicTitle: bucket.get(k)!.epicTitle,
     lines: bucket.get(k)!.lines,
   }));
+}
+
+function storyKeysFromRetestSelection(
+  bugRows: JiraLinkedBugRow[],
+  sanityItems: { id: string }[],
+  sel: { bugIds: string[]; sanityIds: string[] } | null
+): string[] {
+  if (!sel) return [];
+  const bugPick = new Set(sel.bugIds);
+  const sanityPick = new Set(sel.sanityIds);
+  const keys = new Set<string>();
+  for (const row of bugRows) {
+    if (!bugPick.has(row.id)) continue;
+    const sk = (row.story_key || '').trim();
+    if (sk) keys.add(sk);
+  }
+  for (const item of sanityItems) {
+    if (!sanityPick.has(item.id)) continue;
+    const m = /^sanity:([^:]+):/.exec(item.id);
+    const sid = (m?.[1] || '').trim();
+    if (sid) keys.add(sid);
+  }
+  return [...keys].filter(Boolean).sort();
+}
+
+function storyKeysForSignoffCards(
+  sel: { bugIds: string[]; sanityIds: string[] } | null,
+  bugRows: JiraLinkedBugRow[],
+  sanityItems: { id: string }[],
+  hierarchy: unknown[],
+  primaryKey: string
+): string[] {
+  const fromSel = storyKeysFromRetestSelection(bugRows, sanityItems, sel);
+  if (fromSel.length > 0) return fromSel;
+  const done = completedStoryIdsForRun(hierarchy);
+  if (done.length > 0) return done;
+  const p = (primaryKey || '').trim();
+  return p ? [p] : [];
+}
+
+function countNewlyStableLinkedBugs(
+  sel: { bugIds: string[]; sanityIds: string[] } | null,
+  bugRows: JiraLinkedBugRow[],
+  passedScenarioLabels: string[]
+): number {
+  if (!sel || sel.bugIds.length === 0) return 0;
+  let n = 0;
+  for (const bid of sel.bugIds) {
+    const row = bugRows.find((b) => b.id === bid);
+    const tc = (row?.test_case || '').trim().toLowerCase();
+    if (tc.length < 6) continue;
+    const hit = passedScenarioLabels.some((pl) => {
+      const p = pl.toLowerCase();
+      if (p.includes(tc)) return true;
+      const head = tc.slice(0, Math.min(48, tc.length));
+      return head.length >= 12 && p.includes(head);
+    });
+    if (hit) n += 1;
+  }
+  return n;
+}
+
+function downloadJsonFile(filename: string, payload: unknown) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function formatDurationShort(ms: number): string {
+  if (ms <= 0) return '0s';
+  const s = Math.floor(ms / 1000);
+  const m = Math.floor(s / 60);
+  const rs = s % 60;
+  if (m > 0) return `${m}m ${rs.toString().padStart(2, '0')}s`;
+  return `${rs}s`;
+}
+
+type StoryBoardStatus = 'passed' | 'issues' | 'failed' | 'unknown';
+
+function storyBoardStatus(r: { total: number; passed: number; failed: number }): StoryBoardStatus {
+  if (r.total <= 0) return 'unknown';
+  if (r.failed === 0) return 'passed';
+  if (r.passed > 0) return 'issues';
+  return 'failed';
+}
+
+function buildRetestAutoComment(
+  agg: { total: number; passed: number; failed: number },
+  storyCardCount: number,
+  newlyStable: number
+): string {
+  if (agg.total <= 0) {
+    return 'No Behave scenarios were found in the latest report. Re-run retest execution with a valid workspace session and feature files.';
+  }
+  const bits: string[] = [
+    `Retest completed: ${agg.passed} of ${agg.total} scenario(s) passed across ${storyCardCount} user stor${
+      storyCardCount === 1 ? 'y' : 'ies'
+    }.`,
+  ];
+  if (agg.failed > 0) {
+    bits.push(`${agg.failed} scenario(s) still failing — review each story sign-off below before release.`);
+  } else {
+    bits.push('All reported scenarios passed on this run.');
+  }
+  if (newlyStable > 0) {
+    bits.push(
+      `${newlyStable} selected linked bug area(s) align with passing scenarios in the Behave output (heuristic match on test case text).`
+    );
+  }
+  return bits.join(' ');
+}
+
+interface RetestStorySignoffRow {
+  storyKey: string;
+  title: string;
+  total: number;
+  passed: number;
+  failed: number;
+  successRate: number;
+  failedScenarioTitles: string[];
+}
+
+interface RetestSessionSummarySnapshot {
+  elapsedMs: number;
+  total: number;
+  passed: number;
+  failed: number;
+  newlyStable: number;
+  autoComment: string;
+  storyRows: RetestStorySignoffRow[];
+}
+
+/** Default narrative for story-level QA comment (editable before publish). */
+function buildPerStoryAutoComment(row: RetestStorySignoffRow): string {
+  const parts: string[] = [];
+  parts.push(`${row.passed} of ${row.total} scenario(s) passed for ${row.storyKey} on this retest.`);
+  if (row.failed > 0) {
+    parts.push(`${row.failed} scenario(s) still failing — review failures before publishing to Jira.`);
+  }
+  if (row.failedScenarioTitles.length > 0) {
+    parts.push(
+      `Failures: ${row.failedScenarioTitles.slice(0, 4).join(' · ')}${row.failedScenarioTitles.length > 4 ? ' …' : ''}`
+    );
+  }
+  return parts.join(' ');
+}
+
+function storyConfidenceBlurb(sb: StoryBoardStatus): string {
+  if (sb === 'passed')
+    return 'All mapped scenarios passed for this story — suitable for sign-off if scenario scope matches delivery intent.';
+  if (sb === 'issues')
+    return 'Some scenarios failed while others passed — document disposition in final comments below before publishing.';
+  if (sb === 'failed')
+    return 'No passing scenarios reported for this story in Behave — resolve or formally waive risks before publishing as pass.';
+  return 'No Behave rows matched this story’s feature filenames in workspace — verify generation paths and session.';
+}
+
+function storyQaSealClass(sb: StoryBoardStatus): string {
+  if (sb === 'passed') return 'border-emerald-500/45 bg-emerald-950/50 text-emerald-200 dark:bg-emerald-950/40 font-semibold normal-case';
+  if (sb === 'issues')
+    return 'border-orange-500/45 bg-orange-950/50 text-orange-200 dark:bg-orange-950/40 font-semibold normal-case';
+  if (sb === 'failed') return 'border-red-500/45 bg-red-950/50 text-red-200 dark:bg-red-950/40 font-semibold normal-case';
+  return 'border-muted-foreground/35 bg-muted/40 text-muted-foreground font-semibold normal-case';
+}
+
+function qaJiraBadgeLabel(sb: StoryBoardStatus): string {
+  if (sb === 'passed') return 'QA PASSED';
+  if (sb === 'issues') return 'QA PASSED WITH ISSUES';
+  if (sb === 'failed') return 'QA FAILED';
+  return 'QA — NO DATA';
 }
 
 function ExpandableStatusCard({
@@ -231,17 +436,6 @@ function SeverityBadge({ severity }: { severity: 'Medium' | 'High' | 'Critical' 
   );
 }
 
-const SUMMARY_METRICS = [
-  { label: 'Re-executed', value: '7', valueClass: 'text-foreground' },
-  { label: 'Passed', value: '6', valueClass: 'text-emerald-400' },
-  { label: 'Still failing', value: '1', valueClass: 'text-orange-400' },
-  { label: 'Newly stable', value: '2', valueClass: 'text-foreground' },
-  { label: 'Time', value: '1m 24s', valueClass: 'text-foreground' },
-] as const;
-
-const QA_COMMENT =
-  'All P0/P1 defects resolved on retest. Identified 1 minor edge-case regression in TC-118 logged as PHTN-241 — non-blocking for release. Recommend Go for production deployment with monitoring on the affected payment flow.';
-
 export function RetestSignoffStep({
   screen,
   onBack,
@@ -253,6 +447,11 @@ export function RetestSignoffStep({
 }) {
   const [, navigate] = useLocation();
   const sessionId = useOrchestrationStore((s) => s.sessionId);
+  const stats = useOrchestrationStore((s) => s.stats);
+  const setReportData = useOrchestrationStore((s) => s.setReportData);
+  const setBulkHierarchy = useOrchestrationStore((s) => s.setBulkHierarchy);
+  const retestSelection = useOrchestrationStore((s) => s.retestSelection);
+  const setRetestSelection = useOrchestrationStore((s) => s.setRetestSelection);
   const jiraAccessToken = useOrchestrationStore((s) => s.jiraAccessToken);
   const primaryJiraIssueKey = useOrchestrationStore((s) => s.primaryJiraIssueKey);
   const bulkHierarchy = useOrchestrationStore((s) => s.bulkHierarchy);
@@ -281,42 +480,57 @@ export function RetestSignoffStep({
   const [bugsError, setBugsError] = useState<string | null>(null);
 
   const [progressPct, setProgressPct] = useState(0);
-  const [visibleLogCount, setVisibleLogCount] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
   const [passedCountDisplay, setPassedCountDisplay] = useState(0);
   const [failedCountDisplay, setFailedCountDisplay] = useState(0);
-  const [failedRows, setFailedRows] = useState<FailedRow[]>(() =>
-    INITIAL_RETEST_FAILED.map((r) => ({ ...r }))
-  );
+  const [failedRows, setFailedRows] = useState<FailedRow[]>([]);
+  const [passedDetailLabels, setPassedDetailLabels] = useState<string[]>([]);
+  const [liveFailedLabels, setLiveFailedLabels] = useState<string[]>([]);
+  const [runningScenarioLabel, setRunningScenarioLabel] = useState<string | null>(null);
+  const [parserRunning, setParserRunning] = useState(0);
+  const [liveFlat, setLiveFlat] = useState<FlatLogRow[]>([]);
   const [retryLogLines, setRetryLogLines] = useState<{ epicKey: string; msg: string }[]>([]);
   const [elapsedMs, setElapsedMs] = useState(0);
-  const [retestRunDemoPhase, setRetestRunDemoPhase] = useState<RetestRunDemoPhase>('idle');
-  const [summaryPublishPhase, setSummaryPublishPhase] = useState<SummaryPublishPhase>('idle');
+  const [execSubphase, setExecSubphase] = useState<ExecSubphase>('idle');
   const [qaFeedbackNotes, setQaFeedbackNotes] = useState('');
   const [qaFeedbackSaved, setQaFeedbackSaved] = useState(false);
-  const [publishErr, setPublishErr] = useState<string | null>(null);
+  const [storyFinalCommentsByKey, setStoryFinalCommentsByKey] = useState<Record<string, string>>({});
+  const [storyPublishPhaseByKey, setStoryPublishPhaseByKey] = useState<Record<string, StoryPublishPhase>>({});
+  const [storyActionErrByKey, setStoryActionErrByKey] = useState<Record<string, string>>({});
+  const [signoffSelectedStoryKeys, setSignoffSelectedStoryKeys] = useState<Set<string>>(() => new Set());
+  const [bulkPublishModal, setBulkPublishModal] = useState<BulkPublishModalState>({ phase: 'closed' });
+  const [retestSessionSummary, setRetestSessionSummary] = useState<RetestSessionSummarySnapshot | null>(null);
 
-  const summaryPublishTimerRef = useRef<number | null>(null);
+  const anyStoryPublishSuccess = useMemo(
+    () => Object.values(storyPublishPhaseByKey).some((p) => p === 'success'),
+    [storyPublishPhaseByKey]
+  );
+
+  const signoffStoryKeysSignature = useMemo(
+    () =>
+      retestSessionSummary?.storyRows?.length
+        ? retestSessionSummary.storyRows.map((r) => r.storyKey).join('|')
+        : '',
+    [retestSessionSummary]
+  );
 
   useEffect(() => {
-    return () => {
-      if (summaryPublishTimerRef.current) {
-        clearTimeout(summaryPublishTimerRef.current);
-        summaryPublishTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    setSelectedSanity(new Set(sanityItems.map((s) => s.id)));
-  }, [sanityItems]);
+    if (phase !== 'summary' || !signoffStoryKeysSignature || !retestSessionSummary?.storyRows?.length) return;
+    setSignoffSelectedStoryKeys(new Set(retestSessionSummary.storyRows.map((r) => r.storyKey)));
+  }, [phase, signoffStoryKeysSignature, retestSessionSummary]);
 
   useEffect(() => {
     if (screen !== 'configure') return;
+    setSelectedSanity(new Set(sanityItems.map((s) => s.id)));
+  }, [screen, sanityItems]);
+
+  useEffect(() => {
     const keys = storyKeysForRetest.filter((k) => typeof k === 'string' && k.includes('-'));
     if (keys.length === 0) {
       setJiraBugRows([]);
-      setSelectedBugs(new Set());
+      if (screen === 'configure') {
+        setSelectedBugs(new Set());
+      }
       setBugsError(null);
       setBugsLoading(false);
       return;
@@ -329,13 +543,17 @@ export function RetestSignoffStep({
         const { bugs } = await fetchJiraLinkedBugs(keys, jiraAccessToken);
         if (!cancelled) {
           setJiraBugRows(bugs);
-          setSelectedBugs(new Set(bugs.map((b) => b.id)));
+          if (screen === 'configure') {
+            setSelectedBugs(new Set(bugs.map((b) => b.id)));
+          }
         }
       } catch (e) {
         if (!cancelled) {
           setBugsError(e instanceof Error ? e.message : String(e));
           setJiraBugRows([]);
-          setSelectedBugs(new Set());
+          if (screen === 'configure') {
+            setSelectedBugs(new Set());
+          }
         }
       } finally {
         if (!cancelled) setBugsLoading(false);
@@ -349,6 +567,8 @@ export function RetestSignoffStep({
   const runStartedAtRef = useRef<number | null>(null);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const timersRef = useRef<number[]>([]);
+  const parserRef = useRef(createScenarioParser());
+  const runAbortRef = useRef<AbortController | null>(null);
   /** Blocks stray click/pointer completing on step 7 right after navigating from step 6 (same button region). */
   const retestPointerGuardRef = useRef(false);
   const retestGuardTimerRef = useRef<number | null>(null);
@@ -397,6 +617,7 @@ export function RetestSignoffStep({
     return () => {
       timersRef.current.forEach((id) => clearTimeout(id));
       if (tickRef.current) clearInterval(tickRef.current);
+      runAbortRef.current?.abort();
     };
   }, []);
 
@@ -411,7 +632,7 @@ export function RetestSignoffStep({
       return;
     }
 
-    if (retestRunDemoPhase === 'idle') {
+    if (execSubphase === 'idle') {
       setElapsedMs(0);
       runStartedAtRef.current = null;
       if (tickRef.current) {
@@ -421,7 +642,7 @@ export function RetestSignoffStep({
       return;
     }
 
-    if (retestRunDemoPhase === 'running') {
+    if (execSubphase === 'running') {
       runStartedAtRef.current = Date.now();
       if (tickRef.current) clearInterval(tickRef.current);
       tickRef.current = setInterval(() => {
@@ -437,7 +658,7 @@ export function RetestSignoffStep({
       };
     }
 
-    if (retestRunDemoPhase === 'complete') {
+    if (execSubphase === 'complete') {
       if (tickRef.current) {
         clearInterval(tickRef.current);
         tickRef.current = null;
@@ -447,111 +668,533 @@ export function RetestSignoffStep({
         setElapsedMs(final);
       }
     }
-  }, [phase, retestRunDemoPhase]);
+  }, [phase, execSubphase]);
 
-  useEffect(() => {
-    if (retestRunDemoPhase !== 'running') return;
+  const resolvedRetestStoryKeys = useMemo(
+    () => storyKeysFromRetestSelection(jiraBugRows, sanityItems, retestSelection),
+    [jiraBugRows, sanityItems, retestSelection]
+  );
 
-    timersRef.current.forEach((id) => clearTimeout(id));
-    timersRef.current = [];
+  const runStoryId = useMemo(() => {
+    if (resolvedRetestStoryKeys.length > 0) return resolvedRetestStoryKeys[0];
+    const ids = completedStoryIdsForRun(bulkHierarchy);
+    return ids[0] || (primaryJiraIssueKey || '').trim();
+  }, [resolvedRetestStoryKeys, bulkHierarchy, primaryJiraIssueKey]);
 
-    const schedule = (ms: number, fn: () => void) => {
-      const id = window.setTimeout(fn, ms);
-      timersRef.current.push(id);
-    };
+  const statsScenarioTotal = useMemo(() => {
+    const n = parseInt(String(stats.scenarios).replace(/\D/g, ''), 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [stats.scenarios]);
 
-    RETEST_RUN_MILESTONES.forEach((m, i) => {
-      schedule(RETEST_MILESTONE_MS[i], () => {
-        setProgressPct(m.progress);
-        setVisibleLogCount(m.logs);
-        setQueuedCount(m.queued);
-        setPassedCountDisplay(m.passed);
-        setFailedCountDisplay(m.failed);
-      });
+  const hierarchyScenarioTotal = useMemo(
+    () => (runStoryId ? aggregateScenarioCountForStory(bulkHierarchy, runStoryId) : 0),
+    [bulkHierarchy, runStoryId]
+  );
+
+  const executionTotal = useMemo(() => {
+    if (hierarchyScenarioTotal > 0) return Math.max(hierarchyScenarioTotal, statsScenarioTotal);
+    return statsScenarioTotal;
+  }, [hierarchyScenarioTotal, statsScenarioTotal]);
+
+  const plannedScenarioLabels = useMemo(
+    () => (runStoryId ? listPlannedScenarioLabelsForStory(bulkHierarchy, runStoryId) : []),
+    [bulkHierarchy, runStoryId]
+  );
+
+  const queuedScenarioLabels = useMemo(() => {
+    if (queuedCount <= 0) return [];
+    if (!plannedScenarioLabels.length) return [];
+    const done = new Set<string>();
+    for (const x of passedDetailLabels) done.add(normScenarioLabel(x));
+    for (const x of liveFailedLabels) done.add(normScenarioLabel(x));
+    for (const f of failedRows) done.add(normScenarioLabel(f.title));
+    const running = runningScenarioLabel ? normScenarioLabel(runningScenarioLabel) : '';
+    return plannedScenarioLabels.filter((l) => {
+      const n = normScenarioLabel(l);
+      return !done.has(n) && n !== running;
     });
+  }, [
+    queuedCount,
+    plannedScenarioLabels,
+    passedDetailLabels,
+    liveFailedLabels,
+    failedRows,
+    runningScenarioLabel,
+  ]);
 
-    schedule(1380, () => {
-      setRetestRunDemoPhase('complete');
-    });
-
-    return () => {
-      timersRef.current.forEach((id) => clearTimeout(id));
-      timersRef.current = [];
-    };
-  }, [retestRunDemoPhase]);
+  const groupedLogs = useMemo(() => {
+    if (liveFlat.length > 0) return groupLinesForDisplay(liveFlat);
+    return [];
+  }, [liveFlat]);
 
   const handleStartRetestExecution = useCallback(() => {
     if (retestPointerGuardRef.current) return;
+    runAbortRef.current?.abort();
+    runAbortRef.current = new AbortController();
+    const signal = runAbortRef.current.signal;
+
     timersRef.current.forEach((id) => clearTimeout(id));
     timersRef.current = [];
+
     setProgressPct(0);
-    setVisibleLogCount(0);
     setQueuedCount(0);
     setPassedCountDisplay(0);
     setFailedCountDisplay(0);
-    setFailedRows(INITIAL_RETEST_FAILED.map((r) => ({ ...r })));
+    setFailedRows([]);
+    setPassedDetailLabels([]);
+    setLiveFailedLabels([]);
+    setRunningScenarioLabel(null);
     setRetryLogLines([]);
-    setRetestRunDemoPhase('running');
-  }, []);
+    setLiveFlat([]);
+    setParserRunning(0);
+    parserRef.current = createScenarioParser();
+    setRetestSessionSummary(null);
 
-  const handleRetestProceedToSummary = useCallback(() => {
-    setSummaryPublishPhase('idle');
-    setQaFeedbackNotes('');
-    setQaFeedbackSaved(false);
-    setPublishErr(null);
-    setPhase('summary');
-  }, []);
+    const sel = useOrchestrationStore.getState().retestSelection;
+    const api = (useOrchestrationStore.getState().apiBaseUrl || '').trim();
+    const sid = (sessionId || '').trim();
 
-  const handlePublishFinalReport = useCallback(async () => {
-    if (summaryPublishTimerRef.current) {
-      clearTimeout(summaryPublishTimerRef.current);
-      summaryPublishTimerRef.current = null;
-    }
-    setPublishErr(null);
-    const testedStoryKeys = storyKeysEligibleForDbSave(useOrchestrationStore.getState().bulkHierarchy);
-    if (testedStoryKeys.length === 0) {
-      setPublishErr(
-        'No stories with Behave results to publish. Run tests in step 5 so the workspace has a report, then try again.'
-      );
+    const storyKeysForRun = storyKeysFromRetestSelection(jiraBugRows, sanityItems, sel);
+    const storyId =
+      storyKeysForRun[0] ||
+      completedStoryIdsForRun(bulkHierarchy)[0] ||
+      (primaryJiraIssueKey || '').trim() ||
+      undefined;
+
+    const scenarioNamesForBehave =
+      sel?.sanityIds?.length && sanityItems.length
+        ? scenarioNamesFromSanitySelection(sanityItems, sel.sanityIds)
+        : undefined;
+
+    const storyIdsForApi =
+      storyKeysForRun.length > 0 ? storyKeysForRun : storyId ? [storyId] : undefined;
+
+    const appendScopeLine = () => {
+      const bugN = sel?.bugIds.length ?? 0;
+      const sanityN = sel?.sanityIds.length ?? 0;
+      const scopeStories = storyIdsForApi?.length ?? 0;
+      const parts: string[] = [];
+      parts.push(`Retest scope: ${bugN} linked bug(s), ${sanityN} sanity/regression scenario(s).`);
+      if (scenarioNamesForBehave?.length) {
+        parts.push(
+          `Behave runs ${scenarioNamesForBehave.length} selected scenario(s) under ${scopeStories} story folder(s) (Behave -n name filters).`
+        );
+      } else if (scopeStories > 0) {
+        parts.push(`Behave runs all scenarios under ${scopeStories} story folder(s) in this session.`);
+      } else {
+        parts.push('Behave runs all features in this workspace session (no story folder scope).');
+      }
+      parts.push(`Primary story for reporting: ${storyId ?? '(unset)'}.`);
+      setLiveFlat((prev) => [
+        ...prev,
+        {
+          epicKey: 'BEHAVE',
+          epicTitle: 'Behave test run',
+          t: formatLogTime(),
+          kind: 'info' as LogKind,
+          msg: parts.join(' '),
+        },
+      ]);
+    };
+
+    if (!storyId) {
+      appendScopeLine();
+      setLiveFlat((prev) => [
+        ...prev,
+        {
+          epicKey: 'BEHAVE',
+          epicTitle: 'Behave test run',
+          t: formatLogTime(),
+          kind: 'fail',
+          msg: 'No story key resolved for retest. Select bugs or sanity scenarios tied to a story, connect Jira, or finish generation.',
+        },
+      ]);
+      setExecSubphase('complete');
+      setProgressPct(100);
       return;
     }
-    setSummaryPublishPhase('publishing');
-    try {
+
+    if (!sid) {
+      appendScopeLine();
+      setLiveFlat((prev) => [
+        ...prev,
+        {
+          epicKey: 'BEHAVE',
+          epicTitle: 'Behave test run',
+          t: formatLogTime(),
+          kind: 'fail',
+          msg: 'Session ID is missing.',
+        },
+      ]);
+      setExecSubphase('complete');
+      setProgressPct(100);
+      return;
+    }
+
+    if (!api) {
+      appendScopeLine();
+      setLiveFlat((prev) => [
+        ...prev,
+        {
+          epicKey: 'BEHAVE',
+          epicTitle: 'Behave test run',
+          t: formatLogTime(),
+          kind: 'fail',
+          msg: 'API base URL is required. Set it in Execution setup / orchestration settings.',
+        },
+      ]);
+      setExecSubphase('complete');
+      setProgressPct(100);
+      return;
+    }
+
+    if (sel?.sanityIds?.length && (!scenarioNamesForBehave || scenarioNamesForBehave.length === 0)) {
+      appendScopeLine();
+      setLiveFlat((prev) => [
+        ...prev,
+        {
+          epicKey: 'BEHAVE',
+          epicTitle: 'Behave test run',
+          t: formatLogTime(),
+          kind: 'fail',
+          msg: 'Could not resolve selected sanity scenarios. Go back and re-select tests, or regenerate Gherkin for this session.',
+        },
+      ]);
+      setExecSubphase('complete');
+      setProgressPct(100);
+      return;
+    }
+
+    const totalScenarios =
+      scenarioNamesForBehave && scenarioNamesForBehave.length > 0
+        ? scenarioNamesForBehave.length
+        : storyIdsForApi && storyIdsForApi.length > 0
+          ? storyIdsForApi.reduce((n, k) => n + aggregateScenarioCountForStory(bulkHierarchy, k), 0)
+          : executionTotal;
+
+    setExecSubphase('running');
+    appendScopeLine();
+
+    if (totalScenarios > 0) {
+      setQueuedCount(totalScenarios);
+      setPassedCountDisplay(0);
+      setFailedCountDisplay(0);
+      setParserRunning(0);
+      setProgressPct(0);
+    }
+
+    void (async () => {
+      try {
+        await streamRunTests({
+          sessionId: sid,
+          apiBaseUrl: api,
+          storyId,
+          storyIds: storyIdsForApi,
+          scenarioNames: scenarioNamesForBehave,
+          signal,
+          onLog: (channel, line) => {
+            parserRef.current.onLine(lineForScenarioParser(line));
+            const st = parserRef.current.state;
+            const cap =
+              totalScenarios > 0 && st.summaryScenarioCap > 0
+                ? Math.min(totalScenarios, st.summaryScenarioCap)
+                : totalScenarios;
+            const run = st.active || st.stepPulse ? 1 : 0;
+            const done = st.completedPass + st.completedFail;
+            const queued = cap > 0 ? Math.max(0, cap - done - run) : 0;
+            setQueuedCount(queued);
+            setPassedCountDisplay(st.completedPass);
+            setFailedCountDisplay(st.completedFail);
+            setParserRunning(run);
+            setPassedDetailLabels([...st.passedScenarioLabels]);
+            setLiveFailedLabels([...st.failedScenarioLabels]);
+            setRunningScenarioLabel(runningLabelFromParserState(st));
+            if (cap > 0) {
+              setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
+            } else {
+              setProgressPct((p) => Math.min(95, p + 1));
+            }
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: inferLogKind(line, channel),
+                msg: channel === 'stderr' ? `[stderr] ${line}` : line,
+              },
+            ]);
+          },
+        });
+
+        parserRef.current.flush();
+        const st = parserRef.current.state;
+        setPassedCountDisplay(st.completedPass);
+        setFailedCountDisplay(st.completedFail);
+        setParserRunning(0);
+        setQueuedCount(0);
+        setPassedDetailLabels([...st.passedScenarioLabels]);
+        setLiveFailedLabels([...st.failedScenarioLabels]);
+        setRunningScenarioLabel(null);
+
+        const report = await fetchLatestReport(sid);
+        if (report) {
+          setReportData(report);
+          const features = getBehaveFeatureList(report);
+          const cur = useOrchestrationStore.getState().bulkHierarchy;
+          if (Array.isArray(cur) && cur.length > 0 && features.length > 0) {
+            setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, features));
+          }
+          const agg = aggregateScenarioStats(features);
+          setFailedRows(failedRowsFromReport(report));
+          setPassedDetailLabels(listScenarioLabelsFromBehaveReport(report, 'passed'));
+          setLiveFailedLabels([]);
+          setPassedCountDisplay(agg.passed);
+          setFailedCountDisplay(agg.failed);
+        }
+        setProgressPct(100);
+        setExecSubphase('complete');
+      } catch (e) {
+        if ((e as { name?: string }).name === 'AbortError') return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setLiveFlat((prev) => [
+          ...prev,
+          {
+            epicKey: 'BEHAVE',
+            epicTitle: 'Behave test run',
+            t: formatLogTime(),
+            kind: 'fail',
+            msg: `[error] ${msg}`,
+          },
+        ]);
+        setProgressPct(0);
+        setQueuedCount(0);
+        setParserRunning(0);
+        setPassedDetailLabels([]);
+        setLiveFailedLabels([]);
+        setRunningScenarioLabel(null);
+        setExecSubphase('complete');
+      }
+    })();
+  }, [
+    sessionId,
+    jiraBugRows,
+    sanityItems,
+    primaryJiraIssueKey,
+    bulkHierarchy,
+    executionTotal,
+    setReportData,
+    setBulkHierarchy,
+  ]);
+
+  const handleRetestProceedToSummary = useCallback(() => {
+    setQaFeedbackNotes('');
+    setQaFeedbackSaved(false);
+    setStoryPublishPhaseByKey({});
+    setStoryActionErrByKey({});
+    setBulkPublishModal({ phase: 'closed' });
+
+    const report = useOrchestrationStore.getState().reportData;
+    const hierarchy = useOrchestrationStore.getState().bulkHierarchy;
+    const sel = useOrchestrationStore.getState().retestSelection;
+
+    const features = getBehaveFeatureList(report);
+    const agg = aggregateScenarioStats(features);
+    const passedLabels = listScenarioLabelsFromBehaveReport(report, 'passed');
+    const newlyStable = countNewlyStableLinkedBugs(sel, jiraBugRows, passedLabels);
+
+    const storyKeys = storyKeysForSignoffCards(sel, jiraBugRows, sanityItems, hierarchy, primaryJiraIssueKey);
+
+    const storyRows: RetestStorySignoffRow[] = storyKeys.map((sk) => {
+      const scoped = filterBehaveFeaturesForStory(hierarchy, sk, features);
+      const a = aggregateScenarioStats(scoped);
+      const failedTitles = listScenarioLabelsFromBehaveReport({ features: scoped as unknown[] }, 'failed');
+      const meta = jiraStories.find((x) => x.key === sk);
+      return {
+        storyKey: sk,
+        title: (meta?.summary || '').trim() || 'User story',
+        total: a.total,
+        passed: a.passed,
+        failed: a.failed,
+        successRate: a.success_rate,
+        failedScenarioTitles: failedTitles.slice(0, 12),
+      };
+    });
+
+    const autoComment = buildRetestAutoComment(agg, storyRows.length, newlyStable);
+
+    const comments: Record<string, string> = {};
+    for (const r of storyRows) {
+      comments[r.storyKey] = buildPerStoryAutoComment(r);
+    }
+    setStoryFinalCommentsByKey(comments);
+
+    setRetestSessionSummary({
+      elapsedMs,
+      total: agg.total,
+      passed: agg.passed,
+      failed: agg.failed,
+      newlyStable,
+      autoComment,
+      storyRows,
+    });
+    setPhase('summary');
+  }, [elapsedMs, jiraBugRows, sanityItems, primaryJiraIssueKey, jiraStories]);
+
+  const publishStoryReportsCore = useCallback(
+    async (storyKey: string) => {
+      if (!sessionId?.trim()) {
+        throw new Error('No session id — finish a workspace run before publishing.');
+      }
+      const eligible = storyKeysEligibleForDbSave(useOrchestrationStore.getState().bulkHierarchy);
+      if (!eligible.includes(storyKey)) {
+        throw new Error(
+          'This story has no completed test execution in hierarchy to publish. Run tests in step 5 so Behave totals exist on the story.'
+        );
+      }
       await uploadQaDataToDatabase({
         sessionId,
         accessToken: jiraAccessToken,
-        issueKeys: testedStoryKeys,
+        issueKeys: [storyKey],
       });
-      const fallback = (primaryJiraIssueKey || '').trim() || testedStoryKeys[0];
       await uploadXrayReport({
         sessionId,
         accessToken: jiraAccessToken,
-        issueId: fallback,
-        issueIds: testedStoryKeys,
+        issueId: storyKey,
+        issueIds: [storyKey],
       });
-      setSummaryPublishPhase('success');
-    } catch (e) {
-      setSummaryPublishPhase('idle');
-      setPublishErr(e instanceof Error ? e.message : String(e));
+    },
+    [sessionId, jiraAccessToken]
+  );
+
+  const postFinalSignoffCommentToJira = useCallback(
+    async (storyKey: string, commentRaw: string) => {
+      const trimmed = commentRaw.trim();
+      if (!trimmed) return;
+      await postJiraIssueComment(
+        storyKey,
+        ['**QA Agent — Final sign-off**', '', trimmed].join('\n'),
+        jiraAccessToken
+      );
+    },
+    [jiraAccessToken]
+  );
+
+  const handleBulkDownloadSelected = useCallback(() => {
+    const rsLocal = retestSessionSummary;
+    if (!rsLocal) return;
+    const report = useOrchestrationStore.getState().reportData;
+    const hierarchy = useOrchestrationStore.getState().bulkHierarchy;
+    const features = getBehaveFeatureList(report);
+    const keys = rsLocal.storyRows.map((r) => r.storyKey).filter((k) => signoffSelectedStoryKeys.has(k));
+    if (keys.length === 0) return;
+
+    const stories = keys.map((storyKey) => {
+      const scoped = filterBehaveFeaturesForStory(hierarchy, storyKey, features);
+      const row = rsLocal.storyRows.find((r) => r.storyKey === storyKey);
+      const comment = storyFinalCommentsByKey[storyKey] ?? '';
+      return {
+        story_key: storyKey,
+        story_title: row?.title,
+        summary: row
+          ? {
+              total: row.total,
+              passed: row.passed,
+              failed: row.failed,
+              success_rate: row.successRate,
+            }
+          : null,
+        final_comments: comment,
+        behave: { features: scoped },
+      };
+    });
+
+    const safeSession = (sessionId || 'session').replace(/[^\w-]+/g, '_');
+    downloadJsonFile(`behave-report-selected-${keys.length}-stories-${safeSession}.json`, {
+      kind: 'qa-retest-multi-story-report',
+      session_id: sessionId,
+      generated_at: new Date().toISOString(),
+      story_count: stories.length,
+      stories,
+    });
+  }, [sessionId, retestSessionSummary, storyFinalCommentsByKey, signoffSelectedStoryKeys]);
+
+  const handleBulkPublishSelected = useCallback(async () => {
+    const rsLocal = retestSessionSummary;
+    if (!rsLocal) return;
+    const keys = rsLocal.storyRows.map((r) => r.storyKey).filter((k) => signoffSelectedStoryKeys.has(k));
+    if (keys.length === 0) return;
+
+    const failed: { storyKey: string; error: string }[] = [];
+    const commentFailed: { storyKey: string; error: string }[] = [];
+    let published = 0;
+
+    const firstKey = keys[0]!;
+    setBulkPublishModal({
+      phase: 'working',
+      finished: 0,
+      total: keys.length,
+      activeKey: firstKey,
+    });
+
+    for (let i = 0; i < keys.length; i++) {
+      const sk = keys[i]!;
+      setBulkPublishModal({
+        phase: 'working',
+        finished: i,
+        total: keys.length,
+        activeKey: sk,
+      });
+
+      setStoryActionErrByKey((m) => {
+        const next = { ...m };
+        delete next[sk];
+        return next;
+      });
+
+      try {
+        await publishStoryReportsCore(sk);
+        published += 1;
+        setStoryPublishPhaseByKey((m) => ({ ...m, [sk]: 'success' }));
+        try {
+          await postFinalSignoffCommentToJira(sk, storyFinalCommentsByKey[sk] ?? '');
+        } catch (ce) {
+          commentFailed.push({ storyKey: sk, error: ce instanceof Error ? ce.message : String(ce) });
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        failed.push({ storyKey: sk, error: msg });
+        setStoryPublishPhaseByKey((m) => ({ ...m, [sk]: 'idle' }));
+        setStoryActionErrByKey((m) => ({ ...m, [sk]: msg }));
+      }
     }
-  }, [sessionId, jiraAccessToken, primaryJiraIssueKey]);
+
+    setBulkPublishModal({
+      phase: 'done',
+      published,
+      totalAttempted: keys.length,
+      failed,
+      commentFailed,
+    });
+  }, [
+    retestSessionSummary,
+    signoffSelectedStoryKeys,
+    publishStoryReportsCore,
+    postFinalSignoffCommentToJira,
+    storyFinalCommentsByKey,
+  ]);
 
   const resetSummaryPublish = useCallback(() => {
-    if (summaryPublishTimerRef.current) {
-      clearTimeout(summaryPublishTimerRef.current);
-      summaryPublishTimerRef.current = null;
-    }
-    setSummaryPublishPhase('idle');
+    setStoryPublishPhaseByKey({});
+    setStoryActionErrByKey({});
     setQaFeedbackNotes('');
     setQaFeedbackSaved(false);
-    setPublishErr(null);
+    setBulkPublishModal({ phase: 'closed' });
   }, []);
 
   const handleSaveQaFeedback = useCallback(() => {
     setQaFeedbackSaved(true);
   }, []);
-
-  const groupedLogs = useMemo(() => groupRetestLinesForDisplay(visibleLogCount), [visibleLogCount]);
 
   const toggleBug = (id: string) => {
     setSelectedBugs((prev) => {
@@ -576,6 +1219,8 @@ export function RetestSignoffStep({
   const canRunRetest = bugSelectedCount > 0 || sanitySelectedCount > 0;
 
   const abortRetestRun = useCallback(() => {
+    runAbortRef.current?.abort();
+    setRetestSelection(null);
     timersRef.current.forEach((id) => clearTimeout(id));
     timersRef.current = [];
     if (tickRef.current) {
@@ -584,9 +1229,11 @@ export function RetestSignoffStep({
     }
     runStartedAtRef.current = null;
     onBack();
-  }, [onBack]);
+  }, [onBack, setRetestSelection]);
 
   const handleBackToConfig = () => {
+    runAbortRef.current?.abort();
+    setRetestSelection(null);
     timersRef.current.forEach((id) => clearTimeout(id));
     timersRef.current = [];
     if (tickRef.current) {
@@ -594,13 +1241,12 @@ export function RetestSignoffStep({
       tickRef.current = null;
     }
     runStartedAtRef.current = null;
-    if (summaryPublishTimerRef.current) {
-      clearTimeout(summaryPublishTimerRef.current);
-      summaryPublishTimerRef.current = null;
-    }
-    setSummaryPublishPhase('idle');
-    setQaFeedbackNotes('');
-    setQaFeedbackSaved(false);
+    setStoryFinalCommentsByKey({});
+    setStoryPublishPhaseByKey({});
+    setStoryActionErrByKey({});
+    setSignoffSelectedStoryKeys(new Set());
+    setBulkPublishModal({ phase: 'closed' });
+    setRetestSessionSummary(null);
     onBack();
   };
 
@@ -608,26 +1254,28 @@ export function RetestSignoffStep({
     setFailedRows((prev) =>
       prev.map((row) => (row.id === id && row.retryCount < 2 ? { ...row, retryCount: row.retryCount + 1 } : row))
     );
-    const epic =
-      RETEST_EPICS.find((e) => e.lines.some((l) => l.msg.includes(id) || id.includes(l.msg.slice(0, 6))))?.epicKey ??
-      'BUG-RET';
     setRetryLogLines((prev) => [
       ...prev,
       {
-        epicKey: epic,
+        epicKey: 'BEHAVE',
         msg: `[retry] ${id} — re-run scheduled (attempt ${nextAttempt}/2)`,
       },
     ]);
   }, []);
 
-  const runningCount = retestRunDemoPhase === 'running' ? 1 : 0;
-  const executionComplete = retestRunDemoPhase === 'complete';
-  const retestRunIdle = retestRunDemoPhase === 'idle';
-  const retestRunRunning = retestRunDemoPhase === 'running';
-  const retestRunComplete = retestRunDemoPhase === 'complete';
+  const runningCount = execSubphase === 'running' ? parserRunning : 0;
+  const executionComplete = execSubphase === 'complete';
+  const isRunningExec = execSubphase === 'running';
+  const retestRunIdle = execSubphase === 'idle';
+  const retestRunRunning = execSubphase === 'running';
+  const retestRunComplete = execSubphase === 'complete';
 
   const startRetestRun = (e: MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
+    setRetestSelection({
+      bugIds: [...selectedBugs],
+      sanityIds: [...selectedSanity],
+    });
     onStartRetest?.();
   };
 
@@ -816,7 +1464,9 @@ export function RetestSignoffStep({
           <div className="space-y-1 min-w-0 flex-1">
             <h3 className="text-xl font-semibold text-foreground tracking-tight">Retest execution</h3>
             <p className="text-sm text-muted-foreground leading-relaxed max-w-2xl">
-              Re-running failed bugs and sanity suites—same live monitor as Execute Test Suite.
+              Start when ready—Behave streams the same way as Execute Test Suite. Checked sanity scenarios run via Behave{' '}
+              <code className="text-xs">-n</code> name filters under the story folders for your selection; linked-bug-only
+              runs execute all scenarios in those story folders.
             </p>
           </div>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center shrink-0">
@@ -867,6 +1517,43 @@ export function RetestSignoffStep({
           </div>
         </div>
 
+        {(isRunningExec || executionComplete) && (
+          <div
+            className="rounded-xl border border-border/70 bg-muted/15 dark:bg-black/30 px-3 py-3 sm:px-4"
+            aria-live="polite"
+          >
+            <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-2.5">
+              Live scenario run
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+              <div className="rounded-lg border border-border/50 bg-background/60 dark:bg-black/35 px-3 py-2 min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">In queue</p>
+                <p className="mt-0.5 text-xl font-bold tabular-nums text-foreground">{queuedCount}</p>
+                <p className="text-[10px] text-muted-foreground mt-0.5">Yet to execute</p>
+              </div>
+              <div className="rounded-lg border border-border/50 bg-background/60 dark:bg-black/35 px-3 py-2 min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Running</p>
+                <p className="mt-0.5 text-xl font-bold tabular-nums text-[#d4a574]">{runningCount}</p>
+                <p className="text-[10px] text-muted-foreground mt-0.5">Active scenario</p>
+              </div>
+              <div className="rounded-lg border border-border/50 bg-background/60 dark:bg-black/35 px-3 py-2 min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Passed</p>
+                <p className="mt-0.5 text-xl font-bold tabular-nums text-emerald-500 dark:text-emerald-400">
+                  {passedCountDisplay}
+                </p>
+                <p className="text-[10px] text-muted-foreground mt-0.5">Completed OK</p>
+              </div>
+              <div className="rounded-lg border border-border/50 bg-background/60 dark:bg-black/35 px-3 py-2 min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Failed</p>
+                <p className="mt-0.5 text-xl font-bold tabular-nums text-red-500 dark:text-red-400">
+                  {failedCountDisplay}
+                </p>
+                <p className="text-[10px] text-muted-foreground mt-0.5">So far</p>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_280px] lg:gap-8 lg:items-start">
           <div className="space-y-5 min-w-0">
             <div className="space-y-2">
@@ -885,7 +1572,7 @@ export function RetestSignoffStep({
             <div className="space-y-2">
               <p className="text-sm font-semibold text-foreground">Live Execution Log</p>
               <p className="text-xs text-muted-foreground leading-relaxed">
-                Logs stream automatically after Start—expand each epic for detail (same behavior as Execute Test Suite).
+                Logs stream from Behave—expand each group to read full output (same layout as Execute Test Suite).
               </p>
               <div
                 className={cn(
@@ -898,12 +1585,16 @@ export function RetestSignoffStep({
                     <p className="font-mono text-[11px] sm:text-xs text-zinc-500 italic px-1">
                       Click &quot;Start Execution&quot; to run the retest suite.
                     </p>
+                  ) : groupedLogs.length === 0 ? (
+                    <p className="font-mono text-[11px] sm:text-xs text-zinc-500 italic px-1">
+                      {retestRunRunning ? 'Waiting for Behave output…' : 'No log lines captured for this run.'}
+                    </p>
                   ) : (
                     <>
                       {groupedLogs.map((group) => (
                     <Collapsible
                       key={group.epicKey}
-                      defaultOpen={group.epicKey === 'BUG-RET'}
+                      defaultOpen={group.epicKey === (groupedLogs[0]?.epicKey ?? '')}
                       className="rounded-md border border-white/10 bg-black/40"
                     >
                       <CollapsibleTrigger
@@ -971,44 +1662,70 @@ export function RetestSignoffStep({
             <p className="text-sm font-semibold text-foreground">Status Overview</p>
             <div className="grid grid-cols-1 gap-3">
               <ExpandableStatusCard
-                label="Queued"
+                label="Queued scenarios"
                 value={queuedCount}
                 defaultOpen={false}
                 className="bg-zinc-800/80 text-zinc-100 dark:bg-zinc-900/90"
               >
-                {MOCK_RETEST_QUEUED_LABELS.slice(0, queuedCount).map((s, i) => (
-                  <div key={i} className="text-zinc-300 py-0.5 border-b border-white/5 last:border-0 truncate" title={s}>
+                {queuedScenarioLabels.map((s, i) => (
+                  <div key={`${s}-${i}`} className="text-zinc-300 py-0.5 border-b border-white/5 last:border-0 truncate" title={s}>
                     · {s}
                   </div>
                 ))}
+                {queuedCount > 0 && queuedScenarioLabels.length === 0 ? (
+                  <p className="text-zinc-400 py-1 text-xs leading-relaxed">
+                    Scenario names appear when they exist in generated Gherkin for story{' '}
+                    <span className="font-mono text-zinc-300">{runStoryId || '—'}</span>. The queue count still reflects
+                    parser progress.
+                  </p>
+                ) : null}
                 {queuedCount === 0 && <p className="text-zinc-500 py-1">Nothing queued.</p>}
               </ExpandableStatusCard>
 
-              <div className="rounded-lg px-4 py-3 border border-white/5 bg-blue-950/70 text-blue-200 border-blue-800/30">
-                <p className="text-[11px] font-semibold uppercase tracking-wide opacity-90">Running</p>
-                <p className="mt-1 text-2xl font-bold tabular-nums">{runningCount}</p>
-                <p className="text-[10px] text-blue-300/80 mt-1">Active worker slot (demo)</p>
-              </div>
+              <ExpandableStatusCard
+                label="Running"
+                value={runningCount}
+                defaultOpen={false}
+                className="bg-blue-950/70 text-blue-200 border-blue-800/30"
+              >
+                {runningCount > 0 && runningScenarioLabel ? (
+                  <div className="text-blue-100/95 py-0.5 border-b border-blue-900/30 last:border-0 truncate" title={runningScenarioLabel}>
+                    ▶ {runningScenarioLabel}
+                  </div>
+                ) : null}
+                {runningCount > 0 && !runningScenarioLabel ? (
+                  <p className="text-blue-300/85 py-1 text-xs leading-relaxed">
+                    A scenario is executing; the name appears when Behave logs a Scenario line.
+                  </p>
+                ) : null}
+                {runningCount === 0 ? (
+                  <p className="text-blue-400/80 py-1 text-xs">No scenario is active right now.</p>
+                ) : null}
+                <p className="text-[10px] text-blue-300/70 mt-1">From the live execution stream</p>
+              </ExpandableStatusCard>
 
               <ExpandableStatusCard
-                label="Passed"
+                label="Passed scenarios"
                 value={passedCountDisplay}
                 defaultOpen={false}
                 className="bg-emerald-950/55 text-emerald-300 border-emerald-800/25"
               >
-                {MOCK_RETEST_PASSED_LABELS.slice(0, Math.min(passedCountDisplay, MOCK_RETEST_PASSED_LABELS.length)).map(
-                  (s, i) => (
-                    <div key={i} className="text-emerald-200/90 py-0.5 border-b border-emerald-900/30 last:border-0">
-                      ✓ {s}
-                    </div>
-                  )
-                )}
+                {passedDetailLabels.map((s, i) => (
+                  <div key={`${s}-${i}`} className="text-emerald-200/90 py-0.5 border-b border-emerald-900/30 last:border-0 truncate" title={s}>
+                    ✓ {s}
+                  </div>
+                ))}
+                {passedCountDisplay > 0 && passedDetailLabels.length === 0 ? (
+                  <p className="text-emerald-400/85 py-1 text-xs leading-relaxed">
+                    Pass counts update from Behave; titles fill in as scenarios finish or when the JSON report loads.
+                  </p>
+                ) : null}
                 {passedCountDisplay === 0 && <p className="text-emerald-500/80 py-1">No passes yet.</p>}
               </ExpandableStatusCard>
 
               <ExpandableStatusCard
-                label="Failed"
-                value={executionComplete ? failedRows.length : failedCountDisplay}
+                label="Failed scenarios"
+                value={failedCountDisplay}
                 defaultOpen={executionComplete}
                 className="bg-red-950/55 text-red-300 border-red-900/30"
               >
@@ -1033,7 +1750,34 @@ export function RetestSignoffStep({
                     </Button>
                   </div>
                 ))}
-                {(executionComplete ? failedRows.length : failedCountDisplay) === 0 && (
+                {failedRows.length === 0 &&
+                  liveFailedLabels.map((title, i) => (
+                    <div
+                      key={`live-fail-${i}-${title}`}
+                      className="flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-red-900/25 last:border-0"
+                    >
+                      <span className="text-red-100/95 min-w-0 truncate" title={title}>
+                        <span className="font-mono text-[10px] text-red-400">live</span> · {title}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled
+                        className="h-7 text-[10px] gap-1 border-red-500/40 text-red-100/60 shrink-0"
+                        title="Retry is available after the Behave JSON report is available"
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden />
+                        Retry
+                      </Button>
+                    </div>
+                  ))}
+                {failedCountDisplay > 0 && failedRows.length === 0 && liveFailedLabels.length === 0 && (
+                  <p className="text-red-200/80 py-1 text-xs leading-relaxed">
+                    Failures are counted from the run summary — open the Live Execution Log above for details.
+                  </p>
+                )}
+                {failedCountDisplay === 0 && failedRows.length === 0 && liveFailedLabels.length === 0 && (
                   <p className="text-red-400/70 py-1">No failures.</p>
                 )}
               </ExpandableStatusCard>
@@ -1068,6 +1812,14 @@ export function RetestSignoffStep({
   }
 
   if (phase === 'summary') {
+    const rs = retestSessionSummary;
+    const storyTotalCount = rs?.storyRows.length ?? 0;
+    const signoffSelectedCount =
+      rs?.storyRows.reduce((n, r) => n + (signoffSelectedStoryKeys.has(r.storyKey) ? 1 : 0), 0) ?? 0;
+    const allSignoffSelected = storyTotalCount > 0 && signoffSelectedCount === storyTotalCount;
+    const someSignoffSelected = signoffSelectedCount > 0 && !allSignoffSelected;
+    const publishBusy = bulkPublishModal.phase === 'working';
+
     return (
       <div className="flex flex-col gap-8 min-w-0 pb-4">
         <div className="space-y-1">
@@ -1075,172 +1827,380 @@ export function RetestSignoffStep({
             Retest Summary &amp; Final Sign-off
           </h3>
           <p className="text-sm text-muted-foreground leading-relaxed max-w-3xl">
-            Review the retest results and provide final QA sign-off.
+            Run KPIs summarize the Behave report; select user stories below, edit per-story QA comments, then download JSON or
+            publish to Jira in one batch.
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-          {SUMMARY_METRICS.map((m) => (
-            <Card
-              key={m.label}
-              className={cn('border-border/60 shadow-sm', 'dark:border-border')}
-            >
-              <CardContent className="p-4 sm:p-5">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{m.label}</p>
-                <p className={cn('mt-2 text-xl sm:text-2xl font-bold tabular-nums', m.valueClass)}>{m.value}</p>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-
-        <Card className={cn('border-border/60 shadow-sm', 'dark:border-border')}>
-          <CardContent className="p-5 sm:p-6 space-y-6">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-              <h4 className="text-base font-semibold text-foreground">Final QA Sign-off</h4>
-              <div className="flex flex-wrap items-center gap-2 justify-end">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="text-[#d4a574] hover:text-[#e8c088] text-xs h-8"
-                  onClick={() => window.location.assign(bffAbsoluteUrl('/api/qa/jira/login'))}
-                >
-                  Connect Jira (OAuth)
-                </Button>
-                <Badge
-                  variant="outline"
-                  className={cn(
-                    'shrink-0 border-orange-500/45 bg-orange-950/50 text-orange-200 font-semibold normal-case',
-                    'dark:bg-orange-950/40'
-                  )}
-                >
-                  QA PASSED WITH ISSUES
-                </Badge>
-              </div>
+        {rs ? (
+          <>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              <Card className={cn('border-border/60 shadow-sm', 'dark:border-border')}>
+                <CardContent className="p-4 sm:p-5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Re-executed</p>
+                  <p className="mt-2 text-xl sm:text-2xl font-bold tabular-nums text-foreground">{rs.total}</p>
+                </CardContent>
+              </Card>
+              <Card className={cn('border-border/60 shadow-sm', 'dark:border-border')}>
+                <CardContent className="p-4 sm:p-5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Passed</p>
+                  <p className="mt-2 text-xl sm:text-2xl font-bold tabular-nums text-emerald-400">{rs.passed}</p>
+                </CardContent>
+              </Card>
+              <Card className={cn('border-border/60 shadow-sm', 'dark:border-border')}>
+                <CardContent className="p-4 sm:p-5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Still failing</p>
+                  <p className="mt-2 text-xl sm:text-2xl font-bold tabular-nums text-orange-400">{rs.failed}</p>
+                </CardContent>
+              </Card>
+              <Card className={cn('border-border/60 shadow-sm', 'dark:border-border')}>
+                <CardContent className="p-4 sm:p-5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Newly stable</p>
+                  <p className="mt-2 text-xl sm:text-2xl font-bold tabular-nums text-foreground">{rs.newlyStable}</p>
+                  <p className="text-[10px] text-muted-foreground mt-1 leading-snug">Linked bugs matching passing scenarios</p>
+                </CardContent>
+              </Card>
+              <Card className={cn('border-border/60 shadow-sm col-span-2 sm:col-span-1', 'dark:border-border')}>
+                <CardContent className="p-4 sm:p-5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Time</p>
+                  <p className="mt-2 text-xl sm:text-2xl font-bold tabular-nums text-foreground">
+                    {formatDurationShort(rs.elapsedMs)}
+                  </p>
+                </CardContent>
+              </Card>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-baseline gap-2 tabular-nums">
-                <span className="text-4xl font-bold tracking-tight text-foreground sm:text-5xl">94</span>
-                <span className="text-xl font-semibold text-muted-foreground">/100</span>
-                <span className="text-sm font-medium text-muted-foreground ml-1">Confidence Score</span>
+            <p className="text-xs text-muted-foreground/95 leading-relaxed max-w-4xl border-l-2 border-[#d4a574]/55 pl-3 py-0.5">
+              <span className="font-semibold uppercase tracking-wide text-muted-foreground">Run note · </span>
+              <span className="italic">{rs.autoComment}</span>
+            </p>
+
+            <div className="space-y-4">
+              <div>
+                <h4 className="text-base font-semibold text-foreground">Final QA sign-off · user stories</h4>
+                <p className="text-xs text-muted-foreground leading-relaxed mt-1 max-w-3xl">
+                  Use checkboxes to choose which stories to include. Comments are posted to each Jira issue when you publish (if OAuth
+                  is connected).
+                </p>
               </div>
-              <p className="text-sm text-muted-foreground leading-relaxed max-w-2xl">
-                High confidence. 1 minor issue remains but does not block core user flows.
-              </p>
-            </div>
 
-            <div className="space-y-2">
-              <p className="text-sm font-medium text-foreground">QA Comment</p>
-              <div
-                className={cn(
-                  'rounded-lg border border-border/50 bg-muted/25 px-4 py-3 text-sm leading-relaxed text-muted-foreground',
-                  'dark:border-border dark:bg-black/25 dark:text-zinc-300'
-                )}
-              >
-                {QA_COMMENT}
-              </div>
-            </div>
-
-            {publishErr ? (
-              <p className="text-sm text-red-400 border border-red-500/30 rounded-md px-3 py-2" role="alert">
-                {publishErr}
-              </p>
-            ) : null}
-
-            {summaryPublishPhase !== 'success' && (
-              <div className="flex flex-col-reverse gap-3 border-t border-border/50 pt-6 dark:border-border sm:flex-row sm:justify-end">
-                {sessionId ? (
-                  <Button type="button" variant="outline" className="gap-2 border-border/70 bg-background dark:bg-black/20 sm:min-w-[160px]" asChild>
-                    <a
-                      href={apiUrl(`/api/qa/reports/latest?session_id=${encodeURIComponent(sessionId)}`)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      download
-                      className="inline-flex items-center justify-center gap-2"
+              <div className="rounded-xl border border-border/60 bg-card/90 px-4 py-4 dark:border-border dark:bg-black/35 space-y-3">
+                <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                  <label className="flex items-center gap-3 cursor-pointer min-w-0">
+                    <Checkbox
+                      checked={allSignoffSelected ? true : someSignoffSelected ? 'indeterminate' : false}
+                      onCheckedChange={(v) => {
+                        if (!rs) return;
+                        if (v === true) {
+                          setSignoffSelectedStoryKeys(new Set(rs.storyRows.map((r) => r.storyKey)));
+                        } else {
+                          setSignoffSelectedStoryKeys(new Set());
+                        }
+                      }}
+                      className="shrink-0"
+                      aria-label="Select all stories for download and publish"
+                    />
+                    <span className="text-sm text-foreground leading-snug">
+                      Select stories for download / publish{' '}
+                      <span className="text-muted-foreground tabular-nums">
+                        ({signoffSelectedCount}/{storyTotalCount})
+                      </span>
+                    </span>
+                  </label>
+                  <div className="flex flex-wrap gap-2 lg:justify-end">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="gap-2 border-border/70 bg-background/80 hover:bg-muted/40"
+                      disabled={signoffSelectedCount === 0}
+                      onClick={handleBulkDownloadSelected}
                     >
                       <Download className="h-4 w-4 shrink-0" aria-hidden />
                       Download Report
-                    </a>
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="gap-2 border-border/70 bg-background dark:bg-black/20 sm:min-w-[160px]"
-                    disabled
-                  >
-                    <Download className="h-4 w-4 shrink-0" aria-hidden />
-                    Download Report
-                  </Button>
+                    </Button>
+                    <Button
+                      type="button"
+                      className={cn('gap-2', ACCENT_BTN)}
+                      disabled={signoffSelectedCount === 0 || publishBusy}
+                      onClick={() => void handleBulkPublishSelected()}
+                    >
+                      {publishBusy ? (
+                        'Publishing…'
+                      ) : (
+                        <>
+                          <CloudUpload className="h-4 w-4 shrink-0" aria-hidden />
+                          Publish Final Report to Jira
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-6">
+                {rs.storyRows.map((row) => {
+                  const sb = storyBoardStatus(row);
+                  const storyPhase = storyPublishPhaseByKey[row.storyKey] ?? 'idle';
+                  const storyErr = storyActionErrByKey[row.storyKey];
+                  const cid = `final-comments-${row.storyKey.replace(/[^\w-]/g, '_')}`;
+                  const rowSelected = signoffSelectedStoryKeys.has(row.storyKey);
+                  return (
+                    <div
+                      key={row.storyKey}
+                      className="min-w-0 overflow-hidden rounded-xl bg-gradient-to-br from-zinc-900/95 via-zinc-950 to-black px-5 py-5 sm:p-6 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06)] ring-1 ring-white/10"
+                    >
+                      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <Checkbox
+                            checked={rowSelected}
+                            onCheckedChange={(v) => {
+                              setSignoffSelectedStoryKeys((prev) => {
+                                const next = new Set(prev);
+                                if (v === true) next.add(row.storyKey);
+                                else next.delete(row.storyKey);
+                                return next;
+                              });
+                            }}
+                            className="mt-1 shrink-0"
+                            aria-label={`Include ${row.storyKey} in download and publish`}
+                          />
+                          <div className="min-w-0 space-y-1">
+                            <h5 className="text-base font-semibold text-foreground tracking-tight">Final QA Sign-off</h5>
+                            <p className="text-sm text-muted-foreground leading-snug">
+                              <span className="font-mono text-[#e8c088] font-semibold">{row.storyKey}</span>
+                              <span className="text-muted-foreground"> · </span>
+                              <span>{row.title}</span>
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 sm:justify-end">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="text-[#d4a574] hover:text-[#e8c088] text-xs h-auto py-1 px-0"
+                            onClick={() => window.location.assign(bffAbsoluteUrl('/api/qa/jira/login'))}
+                          >
+                            Connect Jira (OAuth)
+                          </Button>
+                          <Badge variant="outline" className={cn('h-fit shrink-0 px-3 py-1', storyQaSealClass(sb))}>
+                            {qaJiraBadgeLabel(sb)}
+                          </Badge>
+                        </div>
+                      </div>
+
+                      <div className="mt-6">
+                        <p className="text-foreground">
+                          <span className="text-3xl sm:text-4xl font-bold tabular-nums">
+                            {Math.round(Math.min(100, Math.max(0, row.successRate)))}
+                          </span>
+                          <span className="text-lg sm:text-xl font-semibold text-zinc-400"> /100</span>
+                        </p>
+                        <p className="text-sm text-muted-foreground mt-1">Story confidence</p>
+                        <p className="text-sm text-zinc-300/95 leading-relaxed mt-2">{storyConfidenceBlurb(sb)}</p>
+                      </div>
+
+                      <div className="mt-6 space-y-2">
+                        <label htmlFor={cid} className="text-sm font-medium text-foreground">
+                          QA comment · final comments
+                        </label>
+                        <Textarea
+                          id={cid}
+                          value={storyFinalCommentsByKey[row.storyKey] ?? ''}
+                          onChange={(e) =>
+                            setStoryFinalCommentsByKey((m) => ({ ...m, [row.storyKey]: e.target.value }))
+                          }
+                          placeholder="Add or refine the QA comment before publishing..."
+                          className="min-h-[120px] resize-y border-white/15 bg-black/35 text-sm text-zinc-100 placeholder:text-muted-foreground"
+                        />
+                        <p className="text-[11px] text-muted-foreground">
+                          Included in downloaded JSON as <span className="font-mono text-zinc-400">final_comments</span> and posted to
+                          this Jira story when you run <span className="font-medium text-foreground/90">Publish Final Report</span> (if
+                          the field has text).
+                        </p>
+                      </div>
+
+                      {row.failedScenarioTitles.length > 0 ? (
+                        <div className="mt-4 rounded-lg border border-red-500/25 bg-red-950/20 px-3 py-3">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-red-400/95">Failures in Behave</p>
+                          <ul className="mt-2 space-y-1.5">
+                            {row.failedScenarioTitles.map((t, i) => (
+                              <li
+                                key={`${row.storyKey}-f-${i}`}
+                                className="flex gap-2 text-[11px] leading-snug text-red-100/90"
+                              >
+                                <span className="font-mono text-[9px] text-red-400/85 shrink-0 select-none">{i + 1}.</span>
+                                <span className="break-words">{t}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
+
+                      {storyErr ? (
+                        <p className="mt-3 text-sm text-red-400 border border-red-500/30 rounded-md px-3 py-2" role="alert">
+                          {storyErr}
+                        </p>
+                      ) : null}
+
+                      {storyPhase === 'success' ? (
+                        <p className="mt-3 text-sm text-emerald-300 font-medium">
+                          QA report published to Jira for {row.storyKey}.
+                        </p>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <Dialog
+              open={bulkPublishModal.phase !== 'closed'}
+              onOpenChange={(open) => {
+                if (!open && bulkPublishModal.phase === 'done') {
+                  setBulkPublishModal({ phase: 'closed' });
+                }
+              }}
+            >
+              <DialogContent
+                className={cn(
+                  'dark:bg-[#1e1e1e] dark:border-border max-w-md',
+                  publishBusy && '[&>button]:pointer-events-none [&>button]:invisible'
                 )}
-                <Button
-                  type="button"
-                  className={cn('gap-2 sm:min-w-[240px]', ACCENT_BTN)}
-                  disabled={summaryPublishPhase === 'publishing'}
-                  onClick={() => void handlePublishFinalReport()}
-                >
-                  {summaryPublishPhase === 'publishing' ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                      Publishing…
-                    </>
-                  ) : (
-                    <>
-                      <CloudUpload className="h-4 w-4 shrink-0" aria-hidden />
-                      Publish Final Report to Jira
-                    </>
-                  )}
-                </Button>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+                onPointerDownOutside={(e) => publishBusy && e.preventDefault()}
+                onEscapeKeyDown={(e) => publishBusy && e.preventDefault()}
+              >
+                {bulkPublishModal.phase === 'working' ? (
+                  <>
+                    <DialogHeader className="text-center sm:text-center items-center pr-8">
+                      <DialogTitle className="text-center">Publishing to Jira</DialogTitle>
+                      <DialogDescription className="space-y-4 pt-1 text-center text-balance mx-auto max-w-[min(100%,20rem)]">
+                        <p>
+                          Completed{' '}
+                          <span className="font-semibold tabular-nums text-foreground">
+                            {bulkPublishModal.finished}
+                          </span>{' '}
+                          of <span className="tabular-nums text-foreground">{bulkPublishModal.total}</span>{' '}
+                          {bulkPublishModal.total === 1 ? 'story' : 'stories'}.
+                        </p>
+                        <p
+                          className="font-mono text-xs text-[#e8c088] truncate text-center mx-auto max-w-full"
+                          title={bulkPublishModal.activeKey}
+                        >
+                          Current: {bulkPublishModal.activeKey}
+                        </p>
+                        <div className="flex justify-center py-3">
+                          <Loader2 className="h-8 w-8 animate-spin text-[#d4a574]" aria-hidden />
+                        </div>
+                      </DialogDescription>
+                    </DialogHeader>
+                  </>
+                ) : bulkPublishModal.phase === 'done' ? (
+                  <>
+                    <DialogHeader className="text-center sm:text-center items-center pr-8">
+                      <DialogTitle className="text-center">Publish complete</DialogTitle>
+                      <DialogDescription asChild>
+                        <div className="space-y-3 text-sm text-muted-foreground pt-1 text-center">
+                          <p className="text-balance mx-auto max-w-[min(100%,22rem)]">
+                            Successfully published{' '}
+                            <span className="font-semibold tabular-nums text-foreground">
+                              {bulkPublishModal.published}
+                            </span>{' '}
+                            of <span className="tabular-nums text-foreground">{bulkPublishModal.totalAttempted}</span>{' '}
+                            {bulkPublishModal.totalAttempted === 1 ? 'story' : 'stories'}.
+                          </p>
+                          {bulkPublishModal.failed.length > 0 ? (
+                            <div className="rounded-md border border-red-500/35 bg-red-950/25 px-3 py-2 space-y-1 text-left w-full">
+                              <p className="text-xs font-semibold text-red-200">Publishing errors</p>
+                              <ul className="text-xs space-y-1 list-disc pl-4 text-red-100/95">
+                                {bulkPublishModal.failed.map((f) => (
+                                  <li key={f.storyKey}>
+                                    <span className="font-mono">{f.storyKey}</span>: {f.error}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ) : null}
+                          {bulkPublishModal.commentFailed.length > 0 ? (
+                            <div className="rounded-md border border-amber-500/35 bg-amber-950/20 px-3 py-2 space-y-1 text-left w-full">
+                              <p className="text-xs font-semibold text-amber-100">Report uploaded, but Jira comment failed</p>
+                              <ul className="text-xs space-y-1 list-disc pl-4 text-amber-50/90">
+                                {bulkPublishModal.commentFailed.map((c) => (
+                                  <li key={`${c.storyKey}-c`}>
+                                    <span className="font-mono">{c.storyKey}</span>: {c.error}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ) : null}
+                        </div>
+                      </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter className="sm:justify-center">
+                      <Button type="button" className={ACCENT_BTN} onClick={() => setBulkPublishModal({ phase: 'closed' })}>
+                        Close
+                      </Button>
+                    </DialogFooter>
+                  </>
+                ) : null}
+              </DialogContent>
+            </Dialog>
 
-        {summaryPublishPhase === 'success' && (
-          <div className="mx-auto flex w-full max-w-lg flex-col gap-6">
-            <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-6 py-8 text-center space-y-5">
-              <p className="text-emerald-100 font-semibold text-lg">Final QA report published to Jira successfully.</p>
-              <p className="text-sm text-emerald-200/75 leading-relaxed">
-                QA comment synced with linked stories. Stakeholders notified (demo).
+            {anyStoryPublishSuccess ? (
+              <div className="mx-auto flex w-full max-w-lg flex-col gap-6 pt-4">
+                <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-6 py-8 text-center space-y-5">
+                  <p className="text-emerald-100 font-semibold text-lg">At least one story report was published to Jira.</p>
+                  <p className="text-sm text-emerald-200/75 leading-relaxed">
+                    Use the toolbar above to publish more selected stories or download JSON for your records.
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-3 pt-1">
+                    <Button type="button" className={cn('px-8 rounded-xl', ACCENT_BTN)} onClick={() => navigate('/')}>
+                      Complete &amp; Go Home
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="rounded-xl border-border/80 px-8 dark:bg-black/20"
+                      onClick={resetSummaryPublish}
+                    >
+                      Reset publish state
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-border/60 bg-card/50 px-5 py-5 space-y-3 dark:bg-black/25 dark:border-border">
+                  <label htmlFor="qa-workflow-feedback" className="text-sm font-medium text-foreground">
+                    Comments (optional)
+                  </label>
+                  <Textarea
+                    id="qa-workflow-feedback"
+                    value={qaFeedbackNotes}
+                    onChange={(e) => {
+                      setQaFeedbackNotes(e.target.value);
+                      setQaFeedbackSaved(false);
+                    }}
+                    placeholder="What worked well? What could be better?"
+                    className="min-h-[140px] resize-y border-border/70 bg-background dark:bg-black/40 dark:border-border/70 dark:text-zinc-100"
+                  />
+                  <Button type="button" className={cn('w-fit', ACCENT_BTN)} onClick={handleSaveQaFeedback}>
+                    Save feedback
+                  </Button>
+                  {qaFeedbackSaved ? (
+                    <p className="text-xs text-muted-foreground">Feedback saved (demo).</p>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <Card className={cn('border-border/60 shadow-sm', 'dark:border-border')}>
+            <CardContent className="p-6 space-y-2">
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                Summary metrics were not captured. Go back to retest execution, complete a run, then choose{' '}
+                <span className="text-foreground font-medium">Next — view summary</span>.
               </p>
-              <div className="flex flex-wrap justify-center gap-3 pt-1">
-                <Button type="button" className={cn('px-8 rounded-xl', ACCENT_BTN)} onClick={() => navigate('/')}>
-                  Complete &amp; Go Home
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="rounded-xl border-border/80 px-8 dark:bg-black/20"
-                  onClick={resetSummaryPublish}
-                >
-                  Reset
-                </Button>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-border/60 bg-card/50 px-5 py-5 space-y-3 dark:bg-black/25 dark:border-border">
-              <label htmlFor="qa-workflow-feedback" className="text-sm font-medium text-foreground">
-                Comments (optional)
-              </label>
-              <Textarea
-                id="qa-workflow-feedback"
-                value={qaFeedbackNotes}
-                onChange={(e) => {
-                  setQaFeedbackNotes(e.target.value);
-                  setQaFeedbackSaved(false);
-                }}
-                placeholder="What worked well? What could be better?"
-                className="min-h-[140px] resize-y border-border/70 bg-background dark:bg-black/40 dark:border-border/70 dark:text-zinc-100"
-              />
-              <Button type="button" className={cn('w-fit', ACCENT_BTN)} onClick={handleSaveQaFeedback}>
-                Save feedback
-              </Button>
-              {qaFeedbackSaved ? (
-                <p className="text-xs text-muted-foreground">Feedback saved (demo).</p>
-              ) : null}
-            </div>
-          </div>
+            </CardContent>
+          </Card>
         )}
 
         <footer className="flex flex-col-reverse gap-3 border-t border-border/60 pt-6 dark:border-border sm:flex-row sm:items-center sm:justify-between">
@@ -1252,9 +2212,13 @@ export function RetestSignoffStep({
           >
             Back to Retest Config
           </Button>
-          {summaryPublishPhase !== 'success' ? (
+          {anyStoryPublishSuccess ? (
+            <Button type="button" className={cn('sm:min-w-[200px]', ACCENT_BTN)} onClick={() => navigate('/')}>
+              Complete &amp; Go Home
+            </Button>
+          ) : (
             <span className="hidden sm:block sm:w-40" aria-hidden />
-          ) : null}
+          )}
         </footer>
       </div>
     );

@@ -69,7 +69,7 @@ export async function runParallelStoryOrchestration(opts: {
     { holdLastStepForParallelBatch: parallel }
   );
   useOrchestrationStore.getState().setGenerateStatus({
-    message: `Generating ${stories.length} stor${stories.length === 1 ? 'y' : 'ies'}…`,
+    message: `Generating test cases for ${stories.length} user stor${stories.length === 1 ? 'y' : 'ies'}…`,
     type: 'loading',
     orchestrationSteps: initialSteps,
   });

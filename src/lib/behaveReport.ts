@@ -90,6 +90,33 @@ export function filterBehaveFeaturesForEpic(featureList: unknown[], epic: { stor
   return scoped.length > 0 ? scoped : featureList;
 }
 
+/** Behave JSON `features` rows that belong to one story (by generated feature file basenames in hierarchy). */
+export function filterBehaveFeaturesForStory(
+  hierarchy: unknown[],
+  storyId: string,
+  featureList: unknown[]
+): unknown[] {
+  const sid = String(storyId || '').trim();
+  if (!sid || !Array.isArray(featureList) || featureList.length === 0) return [];
+
+  const basenames = new Set<string>();
+  for (const epic of hierarchy || []) {
+    const e = epic as { stories?: { storyId?: string; features?: { fileName?: string }[] }[] };
+    for (const st of e.stories || []) {
+      if (String(st.storyId || '').trim() !== sid) continue;
+      for (const ft of st.features || []) {
+        if (ft?.fileName) basenames.add(String(ft.fileName).trim());
+      }
+    }
+  }
+  if (basenames.size === 0) return [];
+
+  return featureList.filter((f) => {
+    const bn = behaveFeatureLocationBasename(f as { location?: string });
+    return bn && basenames.has(bn);
+  });
+}
+
 export function behaveScenarioReportKey(fileBasename: string, scenarioName: string): string {
   return `${String(fileBasename || '')}\u0000${String(scenarioName || '')}`;
 }

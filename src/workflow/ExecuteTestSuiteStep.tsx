@@ -1,7 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, ChevronUp, Loader2, RotateCcw, Upload } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  CircleCheck,
+  Loader2,
+  RotateCcw,
+  Upload,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { apiUrl } from '@/apiBase';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
@@ -225,6 +241,14 @@ export function ExecuteTestSuiteStep({
   const setReportData = useOrchestrationStore((s) => s.setReportData);
   const setBulkHierarchy = useOrchestrationStore((s) => s.setBulkHierarchy);
 
+  /** Same keys the user generated tests for in step 3 (`completed` in hierarchy); else primary Jira key fallback. */
+  const storiesGeneratedForRun = useMemo(() => {
+    const done = completedStoryIdsForRun(bulkHierarchy);
+    if (done.length > 0) return done;
+    const p = (primaryJiraIssueKey || '').trim();
+    return p ? [p] : [];
+  }, [bulkHierarchy, primaryJiraIssueKey]);
+
   const [phase, setPhase] = useState<ExecutePhase>('idle');
   const [progressPct, setProgressPct] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
@@ -240,6 +264,7 @@ export function ExecuteTestSuiteStep({
   const [publishedBugs, setPublishedBugs] = useState<{ scenario: string; issue_key: string; story_key?: string }[]>(
     []
   );
+  const [publishedBugsDetailOpen, setPublishedBugsDetailOpen] = useState(false);
   const [liveFlat, setLiveFlat] = useState<FlatLogRow[]>([]);
   const [parserRunning, setParserRunning] = useState(0);
   const parserRef = useRef(createScenarioParser());
@@ -259,6 +284,12 @@ export function ExecuteTestSuiteStep({
       runAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (publishPhase !== 'success') {
+      setPublishedBugsDetailOpen(false);
+    }
+  }, [publishPhase]);
 
   useEffect(() => {
     if (phase === 'idle') {
@@ -301,10 +332,10 @@ export function ExecuteTestSuiteStep({
   const executionComplete = phase === 'complete';
   const isRunning = phase === 'running';
 
-  const resolvedRunStoryId = useMemo(() => {
-    const ids = completedStoryIdsForRun(bulkHierarchy);
-    return ids[0] || (primaryJiraIssueKey || '').trim();
-  }, [bulkHierarchy, primaryJiraIssueKey]);
+  const resolvedRunStoryId = useMemo(
+    () => (storiesGeneratedForRun[0] || (primaryJiraIssueKey || '').trim()),
+    [storiesGeneratedForRun, primaryJiraIssueKey]
+  );
 
   const statsScenarioTotal = useMemo(() => {
     const n = parseInt(String(stats.scenarios).replace(/\D/g, ''), 10);
@@ -312,8 +343,9 @@ export function ExecuteTestSuiteStep({
   }, [stats.scenarios]);
 
   const hierarchyScenarioTotal = useMemo(
-    () => (resolvedRunStoryId ? aggregateScenarioCountForStory(bulkHierarchy, resolvedRunStoryId) : 0),
-    [bulkHierarchy, resolvedRunStoryId]
+    () =>
+      storiesGeneratedForRun.reduce((sum, id) => sum + aggregateScenarioCountForStory(bulkHierarchy, id), 0),
+    [bulkHierarchy, storiesGeneratedForRun]
   );
 
   const executionTotal = useMemo(() => {
@@ -321,10 +353,13 @@ export function ExecuteTestSuiteStep({
     return statsScenarioTotal;
   }, [hierarchyScenarioTotal, statsScenarioTotal]);
 
-  const plannedScenarioLabels = useMemo(
-    () => listPlannedScenarioLabelsForStory(bulkHierarchy, resolvedRunStoryId),
-    [bulkHierarchy, resolvedRunStoryId]
-  );
+  const plannedScenarioLabels = useMemo(() => {
+    const labels: string[] = [];
+    for (const id of storiesGeneratedForRun) {
+      labels.push(...listPlannedScenarioLabelsForStory(bulkHierarchy, id));
+    }
+    return labels;
+  }, [bulkHierarchy, storiesGeneratedForRun]);
 
   const queuedScenarioLabels = useMemo(() => {
     if (queuedCount <= 0) return [];
@@ -375,16 +410,14 @@ export function ExecuteTestSuiteStep({
     setPublishedBugs([]);
     parserRef.current = createScenarioParser();
 
-    const ids = completedStoryIdsForRun(bulkHierarchy);
-    const storyId = ids[0] || (primaryJiraIssueKey || '').trim() || undefined;
-    if (!storyId) {
+    if (storiesGeneratedForRun.length === 0) {
       setLiveFlat([
         {
           epicKey: 'BEHAVE',
           epicTitle: 'Behave test run',
           t: formatLogTime(),
           kind: 'fail',
-          msg: 'No completed stories to execute. Finish generation (step 3) or set a primary Jira issue key first.',
+          msg: 'No stories with generated tests to execute. Finish generation (step 3) for your selected stories or set a primary Jira issue key.',
         },
       ]);
       setPhase('complete');
@@ -424,7 +457,8 @@ export function ExecuteTestSuiteStep({
         await streamRunTests({
           sessionId,
           apiBaseUrl: api,
-          storyId,
+          storyIds: storiesGeneratedForRun,
+          storyId: resolvedRunStoryId || undefined,
           signal,
           onLog: (channel, line) => {
             parserRef.current.onLine(lineForScenarioParser(line));
@@ -512,27 +546,6 @@ export function ExecuteTestSuiteStep({
     })();
   };
 
-  const resetFullExecutePage = useCallback(() => {
-    runAbortRef.current?.abort();
-    setPublishPhase('idle');
-    setPublishError(null);
-    setPublishedBugs([]);
-    setPhase('idle');
-    setProgressPct(0);
-    setQueuedCount(0);
-    setPassedCountDisplay(0);
-    setFailedCountDisplay(0);
-    setFailedRows([]);
-    setPassedDetailLabels([]);
-    setLiveFailedLabels([]);
-    setRunningScenarioLabel(null);
-    setRetryLogLines([]);
-    setLiveFlat([]);
-    setParserRunning(0);
-    timersRef.current.forEach(clearTimeout);
-    timersRef.current = [];
-  }, []);
-
   const hasFailures = failedCountDisplay > 0 || failedRows.length > 0;
 
   const handlePublishBugs = useCallback(async () => {
@@ -600,19 +613,12 @@ export function ExecuteTestSuiteStep({
     ]);
   }, []);
 
-  const testingStoryIds = useMemo(() => {
-    const done = completedStoryIdsForRun(bulkHierarchy);
-    if (done.length > 0) return done;
-    const p = (primaryJiraIssueKey || '').trim();
-    return p ? [p] : [];
-  }, [bulkHierarchy, primaryJiraIssueKey]);
-
   const summaryEpicCount = bulkHierarchy.length;
 
-  const summaryStoriesInTestCount = testingStoryIds.length;
+  const summaryStoriesInTestCount = storiesGeneratedForRun.length;
 
   const summaryTestCaseCount = useMemo(() => {
-    let n = testingStoryIds.reduce(
+    let n = storiesGeneratedForRun.reduce(
       (sum, id) => sum + aggregateScenarioCountForStory(bulkHierarchy, id),
       0
     );
@@ -621,7 +627,7 @@ export function ExecuteTestSuiteStep({
       if (Number.isFinite(fromStats) && fromStats > 0) n = fromStats;
     }
     return n;
-  }, [bulkHierarchy, testingStoryIds, stats.scenarios]);
+  }, [bulkHierarchy, storiesGeneratedForRun, stats.scenarios]);
 
   const summaryBugsAfterExecution = executionComplete
     ? Math.max(failedRows.length, failedCountDisplay)
@@ -643,7 +649,7 @@ export function ExecuteTestSuiteStep({
         <div className="space-y-1 min-w-0 flex-1">
           <h3 className="text-xl font-semibold text-foreground tracking-tight">Execute Test Suite</h3>
           <p className="text-sm text-muted-foreground leading-relaxed max-w-2xl">
-            Running Playwright test scripts across selected environments.
+            Runs automated tests for the user stories selected in step 3.
           </p>
         </div>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center shrink-0">
@@ -662,13 +668,15 @@ export function ExecuteTestSuiteStep({
           <Button
             type="button"
             variant={phase === 'idle' ? 'default' : 'outline'}
-            disabled={isRunning || executionComplete}
+            disabled={isRunning || executionComplete || storiesGeneratedForRun.length === 0}
             title={
               executionComplete
                 ? 'Execution finished for this run'
                 : isRunning
                   ? 'Execution in progress'
-                  : undefined
+                  : storiesGeneratedForRun.length === 0
+                    ? 'Complete generation (step 3) for your stories or set a primary Jira issue first'
+                    : undefined
             }
             onClick={handleStartExecution}
             className={cn(
@@ -688,43 +696,6 @@ export function ExecuteTestSuiteStep({
           </Button>
         </div>
       </div>
-
-      {(isRunning || executionComplete) && (
-        <div
-          className="rounded-xl border border-border/70 bg-muted/15 dark:bg-black/30 px-3 py-3 sm:px-4"
-          aria-live="polite"
-        >
-          <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mb-2.5">
-            Live scenario run
-          </p>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
-            <div className="rounded-lg border border-border/50 bg-background/60 dark:bg-black/35 px-3 py-2 min-w-0">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">In queue</p>
-              <p className="mt-0.5 text-xl font-bold tabular-nums text-foreground">{queuedCount}</p>
-              <p className="text-[10px] text-muted-foreground mt-0.5">Yet to execute</p>
-            </div>
-            <div className="rounded-lg border border-border/50 bg-background/60 dark:bg-black/35 px-3 py-2 min-w-0">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Running</p>
-              <p className="mt-0.5 text-xl font-bold tabular-nums text-[#d4a574]">{runningCount}</p>
-              <p className="text-[10px] text-muted-foreground mt-0.5">Active scenario</p>
-            </div>
-            <div className="rounded-lg border border-border/50 bg-background/60 dark:bg-black/35 px-3 py-2 min-w-0">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Passed</p>
-              <p className="mt-0.5 text-xl font-bold tabular-nums text-emerald-500 dark:text-emerald-400">
-                {passedCountDisplay}
-              </p>
-              <p className="text-[10px] text-muted-foreground mt-0.5">Completed OK</p>
-            </div>
-            <div className="rounded-lg border border-border/50 bg-background/60 dark:bg-black/35 px-3 py-2 min-w-0">
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Failed</p>
-              <p className="mt-0.5 text-xl font-bold tabular-nums text-red-500 dark:text-red-400">
-                {failedCountDisplay}
-              </p>
-              <p className="text-[10px] text-muted-foreground mt-0.5">So far</p>
-            </div>
-          </div>
-        </div>
-      )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_280px] lg:gap-8 lg:items-start">
         <div className="space-y-5 min-w-0">
@@ -1046,41 +1017,82 @@ export function ExecuteTestSuiteStep({
       )}
 
       {publishPhase === 'success' && (
-        <div className="mx-auto w-full max-w-lg rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-6 py-8 text-center space-y-5">
-          <p className="text-emerald-100 font-semibold text-lg">Bugs published to Jira successfully.</p>
-          <p className="text-sm text-emerald-200/75 leading-relaxed">
-            Each bug is linked to the user story inferred from its Behave feature path under your session folder
-            (e.g. …/<span className="font-mono">session</span>/<span className="font-mono">STORY-KEY</span>/…). If the
-            path does not contain a story key, the primary story{' '}
-            <span className="font-mono text-emerald-100/95">{(resolvedRunStoryId || '').trim() || '—'}</span> is used.
-          </p>
-          {publishedBugs.length > 0 ? (
-            <ul className="text-left text-sm text-emerald-100/90 space-y-1.5 max-h-48 overflow-y-auto mx-auto max-w-md">
-              {publishedBugs.map((row) => (
-                <li key={row.issue_key} className="font-mono text-xs sm:text-sm">
-                  <span className="text-emerald-300/90">{row.issue_key}</span>
-                  {row.story_key ? (
-                    <span className="text-emerald-200/80">
-                      {' '}
-                      → <span className="text-emerald-100/95">{row.story_key}</span>
-                    </span>
-                  ) : null}
-                  <span className="text-emerald-200/70"> · {row.scenario}</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <div className="flex flex-wrap justify-center gap-3 pt-1">
-            <Button type="button" className={cn('px-8 rounded-xl', ACCENT_BTN)} onClick={onContinueToRetest}>
-              Continue
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="rounded-xl border-border/80 px-8 dark:bg-black/20"
-              onClick={resetFullExecutePage}
+        <div className="mx-auto w-full max-w-lg rounded-2xl border border-emerald-500/45 bg-emerald-950/35 px-7 py-9 shadow-lg shadow-emerald-950/20 text-center space-y-6">
+          <div className="flex flex-col items-center gap-3">
+            <span
+              className="flex size-12 items-center justify-center rounded-full bg-emerald-500/15 ring-1 ring-emerald-400/30"
+              aria-hidden
             >
-              Reset
+              <CircleCheck className="size-7 text-emerald-400" strokeWidth={1.75} />
+            </span>
+            <p className="text-balance text-lg font-semibold tracking-tight text-emerald-50">
+              Bugs published to Jira successfully.
+            </p>
+          </div>
+          {publishedBugs.length > 0 ? (
+            <>
+              <div className="flex justify-center">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="rounded-xl border-emerald-500/45 bg-emerald-950/20 px-6 text-emerald-100 hover:bg-emerald-900/35 hover:text-emerald-50"
+                  onClick={() => setPublishedBugsDetailOpen(true)}
+                >
+                  View details
+                </Button>
+              </div>
+              <Dialog open={publishedBugsDetailOpen} onOpenChange={setPublishedBugsDetailOpen}>
+                <DialogContent
+                  className={cn(
+                    'max-h-[90vh] gap-4 border-emerald-500/45 bg-emerald-950 text-emerald-50 shadow-xl sm:max-w-lg',
+                    '[&>button]:text-emerald-200/80 [&>button]:hover:text-emerald-50 [&>button]:hover:bg-emerald-900/40'
+                  )}
+                >
+                  <DialogHeader className="text-left">
+                    <DialogTitle className="text-emerald-50">Published bugs</DialogTitle>
+                  </DialogHeader>
+                  <ul
+                    className={cn(
+                      'max-h-[min(60vh,28rem)] space-y-2 overflow-y-auto rounded-lg border border-emerald-500/30 bg-black/35 px-4 py-3',
+                      'text-sm text-emerald-100/95',
+                      '[scrollbar-width:thin] [scrollbar-color:rgba(16,185,129,0.55)_rgba(6,78,59,0.35)]',
+                      '[&::-webkit-scrollbar]:w-2',
+                      '[&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-track]:bg-emerald-950/50',
+                      '[&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-emerald-600/70',
+                      '[&::-webkit-scrollbar-thumb:hover]:bg-emerald-500/80'
+                    )}
+                  >
+                    {publishedBugs.map((row) => (
+                      <li key={row.issue_key} className="font-mono text-xs leading-snug sm:text-sm">
+                        <span className="text-emerald-300">{row.issue_key}</span>
+                        {row.story_key ? (
+                          <span className="text-emerald-200/90">
+                            {' '}
+                            → <span className="text-emerald-50/95">{row.story_key}</span>
+                          </span>
+                        ) : null}
+                        <span className="text-emerald-200/75"> — {row.scenario}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <DialogFooter className="sm:justify-center sm:space-x-0">
+                    <DialogClose asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="rounded-xl border-emerald-500/45 bg-transparent text-emerald-100 hover:bg-emerald-900/40 hover:text-emerald-50"
+                      >
+                        Close
+                      </Button>
+                    </DialogClose>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+            </>
+          ) : null}
+          <div className="flex justify-center pt-2">
+            <Button type="button" className={cn('min-w-[10rem] px-8 rounded-xl', ACCENT_BTN)} onClick={onContinueToRetest}>
+              Continue
             </Button>
           </div>
         </div>

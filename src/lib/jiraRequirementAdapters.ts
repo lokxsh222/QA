@@ -51,6 +51,72 @@ function splitIntoMajorAcSections(normalized: string): string[] {
   return chunks.length > 0 ? chunks : [t];
 }
 
+function stripTagsAndCollapseWhitespace(s: string): string {
+  return String(s)
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Parse a classic user story from Jira description (plain or flattened HTML).
+ * Stops "so that" at a trailing "Acceptance criteria" section when present.
+ */
+export function parseUserStoryTripleFromDescription(raw: string | null | undefined): {
+  asA: string;
+  iWant: string;
+  soThat: string;
+  matched: boolean;
+} {
+  const flat = stripTagsAndCollapseWhitespace(String(raw ?? ''));
+  if (!flat) {
+    return { asA: '', iWant: '', soThat: '', matched: false };
+  }
+  const m = flat.match(/\bas\s+a(?:n)?\s+(.+?)\s+i\s+want\s+(.+?)\s+so\s+that\s+(.+)/i);
+  if (!m) {
+    return { asA: '', iWant: '', soThat: '', matched: false };
+  }
+  let soThat = m[3].trim();
+  const acIdx = soThat.search(/\bacceptance\s+criteria\b/i);
+  if (acIdx >= 0) soThat = soThat.slice(0, acIdx).trim();
+  return {
+    asA: m[1].trim(),
+    iWant: m[2].trim(),
+    soThat,
+    matched: Boolean(m[1].trim() && m[2].trim() && soThat),
+  };
+}
+
+/** Fields for UI: BDD-style triple from description when present; else summary-based fallbacks. */
+export function userStoryDisplayFromJiraRow(row: JiraStoryRow): {
+  asA: string;
+  iWant: string;
+  soThat: string;
+  title: string;
+  narrative?: string;
+} {
+  const summary = (row.summary && row.summary.trim()) || row.key;
+  const triple = parseUserStoryTripleFromDescription(row.description);
+  if (triple.matched) {
+    return {
+      asA: triple.asA,
+      iWant: triple.iWant,
+      soThat: triple.soThat,
+      title: summary,
+    };
+  }
+  const desc = stripTagsAndCollapseWhitespace(String(row.description ?? ''));
+  return {
+    asA: 'user',
+    iWant: summary,
+    soThat: 'the feature meets expectations',
+    title: summary,
+    narrative:
+      desc || `As a stakeholder, I want ${summary} so that the delivered increment matches agreed scope.`,
+  };
+}
+
 function splitAcceptanceCriteria(text: string | null | undefined): { code: string; text: string }[] {
   if (!text || !String(text).trim()) {
     return [];
@@ -69,22 +135,22 @@ function splitAcceptanceCriteria(text: string | null | undefined): { code: strin
 
 export function jiraStoriesToRequirements(stories: JiraStoryRow[]): StoryRequirement[] {
   return stories.map((s, idx) => {
-    const summary = s.summary || s.key;
     const ac = splitAcceptanceCriteria(s.acceptance_criteria);
-    const desc = (s.description && String(s.description).trim()) || '';
+    const display = userStoryDisplayFromJiraRow(s);
     const narrative =
-      desc || `As a stakeholder, I want ${summary} so that the delivered increment matches agreed scope.`;
+      display.narrative ??
+      `As a ${display.asA}, I want ${display.iWant} so that ${display.soThat}.`;
     return {
       kind: 'story' as const,
       uid: s.key || `story-${idx}`,
       key: s.key,
-      title: summary,
+      title: display.title,
       readinessPct: 85,
       acCount: ac.length,
       narrative,
-      asA: 'user',
-      iWant: summary,
-      soThat: 'the feature meets expectations',
+      asA: display.asA,
+      iWant: display.iWant,
+      soThat: display.soThat,
       acceptanceCriteria: ac,
       readinessGaps: [] as string[],
     };

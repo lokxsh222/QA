@@ -164,7 +164,7 @@ function ExecutionSetupStep({
     executionSetup.feature === '' || !executionSetup.feature ? FEATURE_NONE : executionSetup.feature;
 
   const scopeDisabled = showProjectHint;
-  const browserSelectDisabled = executionSetup.applicationType === 'API';
+  const showBrowser = executionSetup.applicationType !== 'API';
 
   return (
     <Card
@@ -225,7 +225,12 @@ function ExecutionSetupStep({
             </Select>
           </div>
 
-          <div className="space-y-2 md:col-span-2 md:grid md:grid-cols-2 md:gap-x-8 md:space-y-0">
+          <div
+            className={cn(
+              'space-y-2 md:col-span-2 md:grid md:gap-x-8 md:space-y-0',
+              showBrowser ? 'md:grid-cols-2' : 'md:grid-cols-1'
+            )}
+          >
             <div className="space-y-2">
               <label className="text-sm font-medium text-muted-foreground">Jira project</label>
               <Select
@@ -260,25 +265,26 @@ function ExecutionSetupStep({
               )}
             </div>
 
-            <div className="space-y-2 md:mt-0 mt-6">
-              <label className="text-sm font-medium text-muted-foreground">Browser</label>
-              <Select
-                disabled={browserSelectDisabled}
-                value={executionSetup.browser}
-                onValueChange={(v) => updateExecutionSetup({ browser: v })}
-              >
-                <SelectTrigger className="border-border/80 bg-background dark:bg-black/20">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {BROWSER_OPTIONS.map((opt) => (
-                    <SelectItem key={opt} value={opt}>
-                      {opt}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            {showBrowser ? (
+              <div className="space-y-2 md:mt-0 mt-6">
+                <label className="text-sm font-medium text-muted-foreground">Browser</label>
+                <Select
+                  value={executionSetup.browser}
+                  onValueChange={(v) => updateExecutionSetup({ browser: v })}
+                >
+                  <SelectTrigger className="border-border/80 bg-background dark:bg-black/20">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {BROWSER_OPTIONS.map((opt) => (
+                      <SelectItem key={opt} value={opt}>
+                        {opt}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
           </div>
 
           <div className="space-y-2 md:col-span-2 md:grid md:grid-cols-2 md:gap-x-8 md:space-y-0">

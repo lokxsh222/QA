@@ -34,6 +34,8 @@ import {
   type ScenarioFileRef,
 } from '@/lib/qaPipeline';
 import { putFeatureFile } from '@/api/features';
+import type { JiraStoryRow } from '@/api/jiraBrowse';
+import { userStoryDisplayFromJiraRow } from '@/lib/jiraRequirementAdapters';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { useWizardStore } from '@/store/wizardStore';
 import { runParallelStoryOrchestration } from '@/workflow/runParallelOrchestration';
@@ -41,8 +43,6 @@ import { runScenarioAiEditOrchestration } from '@/workflow/runScenarioAiEditOrch
 
 const ACCENT_BTN =
   'bg-[#d4a574] text-[#1a1a1a] hover:bg-[#c49a6c] dark:bg-[#d4a574] dark:text-[#1a1a1a] font-semibold';
-
-const READY_THRESHOLD_PCT = 85;
 
 function looksLikeHttpUrl(s: string): boolean {
   try {
@@ -83,8 +83,6 @@ interface StoryGenNode {
   soThat: string;
   /** Optional clarity notes after AI / manual edits */
   narrative?: string;
-  /** Estimated readiness for generation / execution */
-  readinessPct?: number;
   acceptanceCriteria: ACGenNode[];
 }
 
@@ -184,7 +182,6 @@ function bulkHierarchyToEpicGenNodes(hierarchy: unknown[]): EpicGenNode[] {
         asA: 'user',
         iWant: sid,
         soThat: 'Tests are generated from BDD output',
-        readinessPct: story.status === 'completed' ? 90 : 65,
         acceptanceCriteria: acnodes,
       };
     });
@@ -202,29 +199,25 @@ function bulkHierarchyToEpicGenNodes(hierarchy: unknown[]): EpicGenNode[] {
   });
 }
 
-function mergeStoryNode(base: StoryGenNode, patch?: Partial<StoryGenNode>): StoryGenNode {
-  if (!patch) return base;
-  return {
-    ...base,
-    ...patch,
-    acceptanceCriteria: patch.acceptanceCriteria ?? base.acceptanceCriteria,
-  };
-}
-
-function mockAiSuggestion(story: StoryGenNode, feedback: string): string {
-  const fb = feedback.trim() || 'general clarity';
-  return [
-    `Suggested refinement for ${story.key} (${story.title})`,
-    '',
-    `— Based on: "${fb.slice(0, 200)}${feedback.length > 200 ? '…' : ''}"`,
-    '',
-    '• Tighten the actor scope (role, preconditions, and entry channel).',
-    `• "${story.iWant}" → spell measurable outcomes (success paths, error codes, timeouts).`,
-    '• Align each acceptance criterion with one observable behavior or API contract.',
-    '• Add negative paths the tests already imply (expiry, lockout, OAuth revocation).',
-    '',
-    'You can apply this below or edit manually before regenerating tests.',
-  ].join('\n');
+/** Overlay As a / I want / So that (+ title & narrative) from Jira rows matched by story key. */
+function mergeJiraUserStoryIntoEpicNodes(epics: EpicGenNode[], jiraRows: JiraStoryRow[]): EpicGenNode[] {
+  const byKey = new Map(jiraRows.map((s) => [s.key, s]));
+  return epics.map((e) => ({
+    ...e,
+    stories: e.stories.map((story) => {
+      const row = byKey.get(story.key);
+      if (!row) return story;
+      const d = userStoryDisplayFromJiraRow(row);
+      return {
+        ...story,
+        title: d.title,
+        asA: d.asA,
+        iWant: d.iWant,
+        soThat: d.soThat,
+        ...(d.narrative !== undefined ? { narrative: d.narrative } : {}),
+      };
+    }),
+  }));
 }
 
 function ACScenarioCard({
@@ -241,7 +234,7 @@ function ACScenarioCard({
   const labelSteps = `${ac.testCount} step${ac.testCount === 1 ? '' : 's'}`;
 
   return (
-    <div className="rounded-xl border border-border/60 bg-card shadow-sm overflow-visible space-y-3 p-4">
+    <div className="rounded-xl bg-card/80 shadow-sm overflow-visible space-y-3 p-4">
       <div className="flex flex-wrap items-center gap-2 gap-y-2">
         <span className="font-mono text-xs font-semibold text-[#d4a574] shrink-0">{ac.code}</span>
         <span className="text-sm text-foreground flex-1 min-w-[160px] leading-snug">{ac.description}</span>
@@ -281,7 +274,7 @@ function ACScenarioCard({
         </div>
       </div>
 
-      <div className="rounded-lg border border-border/50 bg-muted/25 dark:bg-muted/15 px-4 py-3.5 overflow-x-auto">
+      <div className="rounded-lg bg-muted/25 dark:bg-muted/15 px-4 py-3.5 overflow-x-auto">
         {canPersist && ac.scenarioDisplayText ? (
           <pre className="text-sm font-mono text-foreground leading-7 whitespace-pre-wrap break-words m-0 tracking-tight">
             {loosenGluedGherkinDisplay(ac.scenarioDisplayText)}
@@ -326,7 +319,10 @@ export function GenerateTestCasesStep({
   const pendingRevealGenerateTestTree = useWizardStore((s) => s.pendingRevealGenerateTestTree);
   const setPendingRevealGenerateTestTree = useWizardStore((s) => s.setPendingRevealGenerateTestTree);
 
-  const displayEpics = useMemo(() => bulkHierarchyToEpicGenNodes(bulkHierarchy), [bulkHierarchy]);
+  const displayEpics = useMemo(
+    () => mergeJiraUserStoryIntoEpicNodes(bulkHierarchyToEpicGenNodes(bulkHierarchy), jiraStories),
+    [bulkHierarchy, jiraStories]
+  );
   const treeEpics = displayEpics;
 
   const [inSetup, setInSetup] = useState(() => useOrchestrationStore.getState().bulkHierarchy.length === 0);
@@ -386,12 +382,6 @@ export function GenerateTestCasesStep({
     setPendingRevealGenerateTestTree(false);
   }, [pendingRevealGenerateTestTree, displayEpics, setPendingRevealGenerateTestTree]);
 
-  const [storyPatches, setStoryPatches] = useState<Record<string, Partial<StoryGenNode>>>({});
-  const [aiEditStoryUid, setAiEditStoryUid] = useState<string | null>(null);
-  const [aiFeedback, setAiFeedback] = useState('');
-  const [aiSuggestion, setAiSuggestion] = useState('');
-  const [aiBusy, setAiBusy] = useState(false);
-
   const [scenarioManualUid, setScenarioManualUid] = useState<string | null>(null);
   const [scenarioManualDraft, setScenarioManualDraft] = useState('');
   const [scenarioManualError, setScenarioManualError] = useState<string | null>(null);
@@ -445,26 +435,6 @@ export function GenerateTestCasesStep({
     [sessionId, setBulkHierarchy]
   );
 
-  const getStoryBase = useCallback(
-    (uid: string) => {
-      for (const epic of treeEpics) {
-        const s = epic.stories.find((x) => x.uid === uid);
-        if (s) return s;
-      }
-      return null;
-    },
-    [treeEpics]
-  );
-
-  const displayStory = useCallback(
-    (base: StoryGenNode) => mergeStoryNode(base, storyPatches[base.uid]),
-    [storyPatches]
-  );
-
-  const aiEditingStory = aiEditStoryUid ? getStoryBase(aiEditStoryUid) : null;
-  const aiMergedPreview =
-    aiEditingStory ? mergeStoryNode(aiEditingStory, storyPatches[aiEditStoryUid!]) : null;
-
   const onEpicOpen = useCallback((id: string, open: boolean) => {
     toggleSet(setOpenEpics, id, open);
   }, []);
@@ -482,7 +452,6 @@ export function GenerateTestCasesStep({
     setSetupError(null);
     setEndpointDraft(useOrchestrationStore.getState().apiBaseUrl);
     setSelectedStoryKeys(new Set());
-    setStoryPatches({});
     setScenarioManualUid(null);
     setScenarioAiUid(null);
   }, [setBulkHierarchy, setGenerateStatus]);
@@ -526,7 +495,7 @@ export function GenerateTestCasesStep({
       if (stories[0]?.key) {
         setPrimaryJiraIssueKey(stories[0].key);
       }
-      const nodes = bulkHierarchyToEpicGenNodes(hierarchy);
+      const nodes = mergeJiraUserStoryIntoEpicNodes(bulkHierarchyToEpicGenNodes(hierarchy), jiraStories);
       if (nodes.length > 0) {
         setOpenEpics(new Set(nodes.map((n) => n.uid)));
         setOpenStories(new Set(nodes.flatMap((n) => n.stories.map((s) => s.uid))));
@@ -548,54 +517,6 @@ export function GenerateTestCasesStep({
     setStats,
     storyTestUrls,
   ]);
-
-  const openAiEdit = useCallback((uid: string) => {
-    setAiEditStoryUid(uid);
-    setAiFeedback('');
-    setAiSuggestion('');
-  }, []);
-
-  const runMockAi = useCallback(() => {
-    if (!aiMergedPreview) return;
-    setAiBusy(true);
-    window.setTimeout(() => {
-      setAiSuggestion(mockAiSuggestion(aiMergedPreview, aiFeedback));
-      setAiBusy(false);
-    }, 900);
-  }, [aiMergedPreview, aiFeedback]);
-
-  const applyAiAndClose = useCallback(() => {
-    if (!aiEditStoryUid || !aiMergedPreview) return;
-    const suggestion = aiSuggestion.trim();
-    setStoryPatches((prev) => ({
-      ...prev,
-      [aiEditStoryUid]: {
-        ...prev[aiEditStoryUid],
-        narrative: suggestion || prev[aiEditStoryUid]?.narrative,
-      },
-    }));
-    setAiEditStoryUid(null);
-    setAiSuggestion('');
-    setAiFeedback('');
-  }, [aiEditStoryUid, aiMergedPreview, aiSuggestion]);
-
-  const saveManualStoryEdits = useCallback(() => {
-    if (!aiEditStoryUid || !aiMergedPreview) return;
-    setStoryPatches((prev) => ({
-      ...prev,
-      [aiEditStoryUid]: {
-        ...prev[aiEditStoryUid],
-        title: aiMergedPreview.title,
-        asA: aiMergedPreview.asA,
-        iWant: aiMergedPreview.iWant,
-        soThat: aiMergedPreview.soThat,
-        narrative: aiMergedPreview.narrative,
-      },
-    }));
-    setAiEditStoryUid(null);
-    setAiFeedback('');
-    setAiSuggestion('');
-  }, [aiEditStoryUid, aiMergedPreview]);
 
   const openManualScenarioEdit = useCallback((acUid: string) => {
     const ac = findAcNode(acUid);
@@ -849,9 +770,7 @@ export function GenerateTestCasesStep({
               <ListChecks className="h-5 w-5 text-[#d4a574]" aria-hidden />
             </div>
             <div>
-              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                Acceptance Criteria
-              </p>
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Test Cases</p>
               <p className="text-2xl font-bold tabular-nums text-foreground">
                 {pipelineStats.acceptanceCriteria}
               </p>
@@ -890,7 +809,7 @@ export function GenerateTestCasesStep({
                 key={epic.uid}
                 open={epicOpen}
                 onOpenChange={(open) => onEpicOpen(epic.uid, open)}
-                className="rounded-lg border border-border/50 dark:border-border bg-black/10 dark:bg-black/20 overflow-visible"
+                className="rounded-lg bg-black/10 dark:bg-black/20 overflow-visible"
               >
                 <CollapsibleTrigger
                   className={cn(
@@ -903,7 +822,7 @@ export function GenerateTestCasesStep({
                   </span>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <span className="text-xs text-muted-foreground tabular-nums">{epic.storyCount} Stories</span>
-                    <span className="text-xs text-muted-foreground tabular-nums">{epic.testCount} Tests</span>
+                    <span className="text-xs text-muted-foreground tabular-nums">{epic.testCount} Steps</span>
                     {epicOpen ? (
                       <ChevronUp className="h-5 w-5 text-muted-foreground" aria-hidden />
                     ) : (
@@ -912,77 +831,49 @@ export function GenerateTestCasesStep({
                   </div>
                 </CollapsibleTrigger>
                 <CollapsibleContent>
-                  <div className="border-t border-border/40 dark:border-border px-3 pb-3 pt-3 space-y-2 ml-1 border-l-2 border-[#d4a574]/25 pl-4">
-                    {epic.stories.map((storyBase) => {
-                      const story = displayStory(storyBase);
+                  <div className="px-2 sm:px-3 pb-3 pt-1 space-y-3 pl-3 sm:pl-4">
+                    {epic.stories.map((story) => {
                       const storyOpen = openStories.has(story.uid);
-                      const pct = story.readinessPct ?? 0;
-                      const ready = pct >= READY_THRESHOLD_PCT;
 
                       return (
                         <Collapsible
                           key={story.uid}
                           open={storyOpen}
                           onOpenChange={(open) => onStoryOpen(story.uid, open)}
-                          className="rounded-lg border border-border/40 dark:border-border/50 bg-background/40 overflow-visible"
+                          className={cn(
+                            'rounded-lg border border-border/55 dark:border-border overflow-visible',
+                            'bg-background/40 dark:bg-background/20'
+                          )}
                         >
-                          <div className="flex flex-wrap items-stretch gap-2 px-2 py-2 sm:px-3 sm:py-2">
-                            <CollapsibleTrigger
-                              className={cn(
-                                'flex flex-1 min-w-0 items-center gap-3 px-2 py-2 text-left rounded-md',
-                                'hover:bg-muted/20 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#d4a574]/35'
+                          <CollapsibleTrigger
+                            className={cn(
+                              'flex w-full min-w-0 items-center gap-3 px-2 py-2 sm:px-3 sm:py-2 text-left rounded-md',
+                              'hover:bg-muted/20 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#d4a574]/35'
+                            )}
+                          >
+                            <span className="font-medium text-foreground min-w-0 flex-1 truncate">
+                              {story.key}: {story.title}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <span className="text-xs text-muted-foreground tabular-nums">{story.acCount} TCs</span>
+                              <span className="text-xs text-muted-foreground tabular-nums">{story.testCount} Steps</span>
+                              {storyOpen ? (
+                                <ChevronUp className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden />
+                              ) : (
+                                <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden />
                               )}
-                            >
-                              <span className="font-medium text-foreground min-w-0 flex-1 truncate">
-                                {story.key}: {story.title}
-                              </span>
-                              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                <Badge
-                                  variant={ready ? 'success' : 'outline'}
-                                  className={cn(
-                                    'tabular-nums shrink-0 border',
-                                    ready && 'text-emerald-600 dark:text-emerald-400',
-                                    !ready && 'border-amber-500/45 text-amber-700 dark:text-amber-400 bg-amber-500/10'
-                                  )}
-                                >
-                                  {ready ? 'Story ready' : 'Needs review'} ({pct}%)
-                                </Badge>
-                                <span className="text-xs text-muted-foreground tabular-nums">{story.acCount} ACs</span>
-                                <span className="text-xs text-muted-foreground tabular-nums">{story.testCount} Tests</span>
-                                {storyOpen ? (
-                                  <ChevronUp className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden />
-                                ) : (
-                                  <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden />
-                                )}
-                              </div>
-                            </CollapsibleTrigger>
-                            <div className="flex shrink-0 items-center gap-2 self-center pr-1">
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="h-8 gap-1 border-border/80 text-xs whitespace-nowrap"
-                                onPointerDown={(e) => e.stopPropagation()}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openAiEdit(story.uid);
-                                }}
-                              >
-                                <Sparkles className="h-3.5 w-3.5 text-[#d4a574]" aria-hidden />
-                                AI edit
-                              </Button>
                             </div>
-                          </div>
+                          </CollapsibleTrigger>
 
                           <CollapsibleContent>
-                            <div className="border-t border-border/40 px-3 pb-3 pt-4 space-y-4 ml-2 border-l-2 border-l-[#d4a574]/35 pl-3">
+                            <div className="px-2 sm:px-3 pb-3 pt-3 space-y-4 pl-3 sm:pl-4">
                               {story.narrative && (
-                                <p className="text-sm text-foreground leading-relaxed rounded-xl border border-border/60 bg-background px-4 py-3 shadow-sm">
+                                <p className="text-sm text-foreground leading-relaxed rounded-xl bg-background/80 dark:bg-black/25 px-4 py-3 shadow-sm">
                                   {story.narrative}
                                 </p>
                               )}
 
-                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4 rounded-xl border border-border/60 bg-card p-4 shadow-sm">
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4 rounded-xl bg-card/90 p-4 shadow-sm">
                                 <div>
                                   <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">
                                     As a
@@ -1003,8 +894,13 @@ export function GenerateTestCasesStep({
                                 </div>
                               </div>
 
-                              <div className="space-y-3">
-                                <p className="text-[10px] font-bold uppercase tracking-wider text-foreground px-1">
+                              <div
+                                className={cn(
+                                  'rounded-xl border border-border/60 dark:border-border',
+                                  'bg-black/5 dark:bg-black/20 p-3 sm:p-4 space-y-3'
+                                )}
+                              >
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-foreground px-0.5">
                                   Acceptance criteria & scenarios
                                 </p>
                                 <div className="space-y-3">
@@ -1032,143 +928,6 @@ export function GenerateTestCasesStep({
       </div>
         </>
       ) : null}
-
-      <Dialog
-        open={aiEditStoryUid !== null}
-        onOpenChange={(o) => {
-          if (!o) {
-            setAiEditStoryUid(null);
-            setAiFeedback('');
-            setAiSuggestion('');
-          }
-        }}
-      >
-        <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>AI-assisted story edit</DialogTitle>
-            <DialogDescription>
-              If generated tests do not match what you need, describe the gap and let AI propose clearer wording. Apply
-              the suggestion or edit fields manually—demo only, no Jira sync.
-            </DialogDescription>
-          </DialogHeader>
-
-          {aiMergedPreview && (
-            <div className="grid gap-3 py-1">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Title</label>
-                <textarea
-                  className={cn(
-                    'flex min-h-[40px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm',
-                    'ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
-                  )}
-                  value={aiMergedPreview.title}
-                  onChange={(e) =>
-                    setStoryPatches((prev) => ({
-                      ...prev,
-                      [aiEditStoryUid!]: { ...prev[aiEditStoryUid!], title: e.target.value },
-                    }))
-                  }
-                  rows={2}
-                />
-              </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-muted-foreground">As a</label>
-                  <input
-                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    value={aiMergedPreview.asA}
-                    onChange={(e) =>
-                      setStoryPatches((prev) => ({
-                        ...prev,
-                        [aiEditStoryUid!]: { ...prev[aiEditStoryUid!], asA: e.target.value },
-                      }))
-                    }
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-muted-foreground">I want</label>
-                  <input
-                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    value={aiMergedPreview.iWant}
-                    onChange={(e) =>
-                      setStoryPatches((prev) => ({
-                        ...prev,
-                        [aiEditStoryUid!]: { ...prev[aiEditStoryUid!], iWant: e.target.value },
-                      }))
-                    }
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-muted-foreground">So that</label>
-                  <input
-                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    value={aiMergedPreview.soThat}
-                    onChange={(e) =>
-                      setStoryPatches((prev) => ({
-                        ...prev,
-                        [aiEditStoryUid!]: { ...prev[aiEditStoryUid!], soThat: e.target.value },
-                      }))
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">What should improve?</label>
-                <Textarea
-                  value={aiFeedback}
-                  onChange={(e) => setAiFeedback(e.target.value)}
-                  placeholder="e.g. OTP channel is unclear; add recovery after expiry."
-                  className="min-h-[72px] border-border/80 dark:bg-black/20"
-                />
-              </div>
-
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full gap-2 border-[#d4a574]/45 hover:bg-[#d4a574]/10"
-                disabled={aiBusy}
-                onClick={runMockAi}
-              >
-                {aiBusy ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                    Generating…
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-4 w-4 text-[#d4a574]" aria-hidden />
-                    Generate AI suggestion
-                  </>
-                )}
-              </Button>
-
-              {aiSuggestion ? (
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-muted-foreground">Suggestion (editable)</label>
-                  <Textarea
-                    value={aiSuggestion}
-                    onChange={(e) => setAiSuggestion(e.target.value)}
-                    className="min-h-[140px] border-border/80 dark:bg-black/20 font-mono text-xs leading-relaxed"
-                  />
-                </div>
-              ) : null}
-            </div>
-          )}
-
-          <DialogFooter className="gap-2 sm:gap-2 flex-col sm:flex-row">
-            <Button type="button" variant="outline" onClick={() => setAiEditStoryUid(null)}>
-              Cancel
-            </Button>
-            <Button type="button" variant="outline" onClick={saveManualStoryEdits}>
-              Save manual edits
-            </Button>
-            <Button type="button" className={ACCENT_BTN} disabled={!aiSuggestion.trim()} onClick={applyAiAndClose}>
-              Apply suggestion to story
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       <Dialog
         open={scenarioManualUid !== null}

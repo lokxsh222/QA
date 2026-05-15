@@ -5,7 +5,7 @@ export function AuthBrandLockup({ subtitle }: { subtitle: string }) {
   return (
     <div className="relative z-20 mb-8 flex items-start gap-3">
       <img
-        src="/phtn-logo-dark-theme.svg"
+        src={`${import.meta.env.BASE_URL}phtn-logo-dark-theme.svg`}
         alt=""
         className="mt-0.5 h-10 w-10 shrink-0 object-contain opacity-95"
       />

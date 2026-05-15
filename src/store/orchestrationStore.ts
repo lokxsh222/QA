@@ -59,6 +59,8 @@ interface OrchestrationState {
   uploadMessageType: 'loading' | 'success' | 'error' | null;
   /** Last intent_plan per story key from orchestrate — required for AI Edit (Execute Workflow). */
   intentPlansByStory: Record<string, unknown[]>;
+  /** Snapshot when leaving Retest configure so execution step keeps checkbox scope after remount. */
+  retestSelection: { bugIds: string[]; sanityIds: string[] } | null;
 
   resetRun: () => void;
   setSessionId: (id: string) => void;
@@ -81,6 +83,7 @@ interface OrchestrationState {
   setReportData: (r: unknown | null) => void;
   setUploadMessage: (msg: string | null, type: 'loading' | 'success' | 'error' | null) => void;
   setIntentPlanForStory: (storyId: string, plan: unknown[] | null | undefined) => void;
+  setRetestSelection: (sel: { bugIds: string[]; sanityIds: string[] } | null) => void;
 }
 
 const defaultStats = { features: '-', scenarios: '-', steps: '-' };
@@ -102,6 +105,7 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
   uploadMessage: null,
   uploadMessageType: null,
   intentPlansByStory: {},
+  retestSelection: null,
 
   resetRun: () =>
     set({
@@ -112,6 +116,7 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
       uploadMessage: null,
       uploadMessageType: null,
       intentPlansByStory: {},
+      retestSelection: null,
     }),
 
   setSessionId: (id) => {
@@ -135,6 +140,7 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
       generateStatus: null,
       reportData: null,
       intentPlansByStory: {},
+      retestSelection: null,
     });
   },
 
@@ -190,6 +196,10 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
       if (Array.isArray(plan) && plan.length > 0) next[sid] = plan;
       else delete next[sid];
       return { intentPlansByStory: next };
+    }),
+  setRetestSelection: (sel) =>
+    set({
+      retestSelection: sel && (sel.bugIds.length > 0 || sel.sanityIds.length > 0) ? sel : null,
     }),
 }));
 

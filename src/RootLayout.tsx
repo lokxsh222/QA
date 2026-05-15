@@ -3,7 +3,6 @@ import { Loader2 } from 'lucide-react';
 import { useLocation } from 'wouter';
 import { MainSidebar, type NavRoute } from './MainSidebar';
 import Dashboard from '@/pages/Dashboard';
-import DefectRetestingPage from '@/pages/DefectRetestingPage';
 import ForgotPasswordPage from '@/pages/ForgotPasswordPage';
 import LoginPage from '@/pages/LoginPage';
 import ConnectJiraPage from '@/pages/ConnectJiraPage';
@@ -28,7 +27,6 @@ function useCurrentRoute(): { route: NavRoute; projectId?: string } {
   }
   if (location === '/workflow') return { route: 'execute-workflow' };
   if (location === '/projects') return { route: 'projects' };
-  if (location === '/defect-retesting') return { route: 'defect-retesting' };
   if (location === '/settings' || location === '/settings/user' || location === '/settings/auth') {
     return { route: 'settings' };
   }
@@ -41,8 +39,6 @@ function routeToPath(route: NavRoute, projectId?: string): string {
     case 'dashboard': return '/';
     case 'projects': return '/projects';
     case 'execute-workflow': return projectId ? `/workflow/${projectId}` : '/workflow';
-    case 'defect-retesting':
-      return '/defect-retesting';
     case 'settings':
       return '/settings';
     default:
@@ -98,6 +94,12 @@ export function RootLayout() {
   useEffect(() => {
     if (!hasHydrated || !isAuthenticated) return;
     if (location === '/forgot-password') navigate('/');
+  }, [hasHydrated, isAuthenticated, location, navigate]);
+
+  /** Retest page removed from nav; send old bookmarks to home. */
+  useEffect(() => {
+    if (!hasHydrated || !isAuthenticated) return;
+    if (location === '/defect-retesting') navigate('/', { replace: true });
   }, [hasHydrated, isAuthenticated, location, navigate]);
 
   /** Send users without a Jira OAuth token to the connect screen (unless they skipped this session). */
@@ -215,7 +217,6 @@ export function RootLayout() {
         {currentRoute === 'execute-workflow' && (
           <ExecuteWorkflowView urlProjectId={urlProjectId} onQuickNew={startNewProject} />
         )}
-        {currentRoute === 'defect-retesting' && <DefectRetestingPage onQuickNew={startNewProject} />}
         {currentRoute === 'settings' && <SettingsPage onQuickNew={startNewProject} />}
       </main>
     </div>

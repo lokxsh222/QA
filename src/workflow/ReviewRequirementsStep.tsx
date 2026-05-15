@@ -420,15 +420,15 @@ export function ReviewRequirementsStep({
             >
               <CollapsibleTrigger
                 className={cn(
-                  'flex w-full items-center gap-3 px-4 py-4 text-left sm:px-5 sm:py-4',
+                  'flex w-full items-start gap-3 px-4 py-4 text-left sm:px-5 sm:py-4',
                   'hover:bg-muted/30 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#d4a574]/50'
                 )}
               >
-                <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
-                  <span className="font-semibold text-foreground truncate">
+                <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-start sm:gap-x-4 sm:gap-y-2">
+                  <p className="min-w-0 flex-1 font-semibold text-foreground leading-snug break-words hyphens-auto">
                     {entry.key}: {entry.title}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
+                  </p>
+                  <div className="flex shrink-0 items-center gap-2 whitespace-nowrap self-start">
                     <ReadinessHintPanel
                       item={entry}
                       jiraCommentsEnabled={hadJiraFetch}
@@ -439,7 +439,7 @@ export function ReviewRequirementsStep({
                     </span>
                   </div>
                 </div>
-                <span className="shrink-0 text-muted-foreground">
+                <span className="shrink-0 text-muted-foreground mt-1">
                   {isOpen ? <ChevronUp className="h-5 w-5" aria-hidden /> : <ChevronDown className="h-5 w-5" aria-hidden />}
                 </span>
               </CollapsibleTrigger>
