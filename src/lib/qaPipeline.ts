@@ -1,4 +1,5 @@
 import type { GherkinFeature, GherkinScenario } from '@/lib/gherkin';
+import { listScenarioLabelsFromBehaveReport } from '@/lib/behaveReport';
 import { parseGherkin, serializeGherkin } from '@/lib/gherkin';
 
 export interface GenerationItem {
@@ -196,6 +197,46 @@ export function aggregateScenarioCountForStory(hierarchy: unknown[], storyId: st
   return scenarioCount;
 }
 
+export function normalizePlannerScenarioLabelKey(s: string): string {
+  return s.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Scenario title suitable for Behave `-n`, from `"Feature — Scenario"` planner labels or plain titles. */
+export function extractScenarioTitleFromPlannerLabel(label: string): string {
+  const t = label.trim();
+  const sep = ' — ';
+  if (t.includes(sep)) {
+    const rest = t.split(sep).slice(1).join(sep).trim();
+    return rest || t;
+  }
+  return t;
+}
+
+/** Compare generated Gherkin plan labels to Behave JSON; return scenario titles absent from passed/failed. */
+export function pendingScenarioTitlesNotInBehaveReport(
+  reportData: unknown | null | undefined,
+  plannedScenarioLabels: string[]
+): string[] {
+  if (reportData == null) return [];
+  const passed = listScenarioLabelsFromBehaveReport(reportData, 'passed');
+  const failed = listScenarioLabelsFromBehaveReport(reportData, 'failed');
+  const done = new Set([...passed, ...failed].map(normalizePlannerScenarioLabelKey));
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const label of plannedScenarioLabels) {
+    const lit = label.trim();
+    if (!lit) continue;
+    if (done.has(normalizePlannerScenarioLabelKey(lit))) continue;
+    const title = extractScenarioTitleFromPlannerLabel(lit).trim();
+    if (!title) continue;
+    const k = title.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    names.push(title);
+  }
+  return names;
+}
+
 /** Stable ordered "Feature — Scenario" labels from generated Gherkin in the hierarchy (for queue hints in execute UI). */
 export function listPlannedScenarioLabelsForStory(hierarchy: unknown[], storyId: string): string[] {
   const sid = String(storyId || '').trim();
@@ -252,9 +293,8 @@ export function scenarioNamesFromSanitySelection(
   for (const item of sanityItems) {
     if (!pick.has(item.id)) continue;
     const label = (item.label || '').trim();
-    const sep = ' — ';
-    const scenarioPart = label.includes(sep) ? label.split(sep).slice(1).join(sep).trim() : label;
-    const name = scenarioPart || label;
+    const scenarioPart = extractScenarioTitleFromPlannerLabel(label);
+    const name = scenarioPart.trim() || label.trim();
     if (!name) continue;
     const key = name.toLowerCase();
     if (seen.has(key)) continue;

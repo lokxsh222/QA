@@ -1,4 +1,4 @@
-import { apiUrl, newId } from '@/apiBase';
+import { bffAbsoluteUrl, newId } from '@/apiBase';
 
 export interface StreamRunTestsOptions {
   sessionId: string;
@@ -37,7 +37,8 @@ export async function streamRunTests(opts: StreamRunTestsOptions): Promise<{ ret
   if ((storyId || '').trim()) {
     body.story_id = storyId!.trim();
   }
-  const res = await fetch(apiUrl('/api/qa/run-tests/stream'), {
+  const runUrl = bffAbsoluteUrl('/api/qa/run-tests/stream');
+  const res = await fetch(runUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

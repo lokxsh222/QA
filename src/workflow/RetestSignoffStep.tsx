@@ -42,6 +42,9 @@ import { fetchJiraLinkedBugs, postJiraIssueComment, type JiraLinkedBugRow } from
 import { uploadQaDataToDatabase, uploadXrayReport } from '@/api/publish';
 import {
   aggregateScenarioStats,
+  applyBehaveReportScenarioPatch,
+  basenameFromBehaveLocation,
+  behaveScenarioReportKey,
   filterBehaveFeaturesForStory,
   getBehaveFeatureList,
   listScenarioLabelsFromBehaveReport,
@@ -88,8 +91,12 @@ interface EpicLogLine {
 interface FailedRow {
   id: string;
   title: string;
+  behaveScenarioName: string;
+  scenarioReportKey: string;
   retryCount: number;
 }
+
+type RetryQueuedJob = { behaveScenarioName: string; scenarioReportKey: string; displayId: string };
 
 function formatElapsed(ms: number): string {
   if (ms <= 0) return '0:00';
@@ -151,29 +158,52 @@ function runningLabelFromParserState(st: {
   return null;
 }
 
-function failedRowsFromReport(report: unknown): FailedRow[] {
+function failedRowsFromReport(report: unknown, retryLedger?: Map<string, number>): FailedRow[] {
   const features = getBehaveFeatureList(report);
   const rows: FailedRow[] = [];
   let n = 0;
   for (const feature of features) {
     const f = feature as {
       name?: string;
+      location?: string;
       elements?: { type?: string; name?: string; status?: string }[];
     };
+    const basename = basenameFromBehaveLocation(f.location);
     for (const el of f.elements || []) {
       if (el.type === 'background') continue;
       if (!el.name) continue;
       const st = (el.status || '').toLowerCase();
       if (st !== 'failed' && st !== 'error') continue;
+      const scenarioReportKey = behaveScenarioReportKey(basename, el.name);
+      const ledgerRetries = retryLedger?.get(scenarioReportKey) ?? 0;
       n += 1;
       rows.push({
         id: `SC-${n}`,
         title: `${f.name || 'Feature'} — ${el.name}`,
-        retryCount: 0,
+        behaveScenarioName: el.name,
+        scenarioReportKey,
+        retryCount: Math.min(2, ledgerRetries),
       });
     }
   }
   return rows;
+}
+
+function computeRetestStreamScope(
+  sel: { bugIds: string[]; sanityIds: string[] } | null,
+  bugRows: JiraLinkedBugRow[],
+  sanityItems: { id: string }[],
+  hierarchy: unknown[],
+  primaryKey: string
+): { storyIdsForApi?: string[]; storyId?: string } {
+  const storyKeysForRun = storyKeysFromRetestSelection(bugRows, sanityItems, sel);
+  const storyId =
+    storyKeysForRun[0] ||
+    completedStoryIdsForRun(hierarchy)[0] ||
+    (primaryKey || '').trim() ||
+    undefined;
+  const storyIdsForApi = storyKeysForRun.length > 0 ? storyKeysForRun : storyId ? [storyId] : undefined;
+  return { storyIdsForApi, storyId };
 }
 
 type FlatLogRow = { epicKey: string; epicTitle: string; t: string; kind: LogKind; msg: string };
@@ -447,6 +477,7 @@ export function RetestSignoffStep({
 }) {
   const [, navigate] = useLocation();
   const sessionId = useOrchestrationStore((s) => s.sessionId);
+  const apiBaseUrl = useOrchestrationStore((s) => s.apiBaseUrl);
   const stats = useOrchestrationStore((s) => s.stats);
   const setReportData = useOrchestrationStore((s) => s.setReportData);
   const setBulkHierarchy = useOrchestrationStore((s) => s.setBulkHierarchy);
@@ -500,6 +531,7 @@ export function RetestSignoffStep({
   const [signoffSelectedStoryKeys, setSignoffSelectedStoryKeys] = useState<Set<string>>(() => new Set());
   const [bulkPublishModal, setBulkPublishModal] = useState<BulkPublishModalState>({ phase: 'closed' });
   const [retestSessionSummary, setRetestSessionSummary] = useState<RetestSessionSummarySnapshot | null>(null);
+  const [retryExecuting, setRetryExecuting] = useState(false);
 
   const anyStoryPublishSuccess = useMemo(
     () => Object.values(storyPublishPhaseByKey).some((p) => p === 'success'),
@@ -569,6 +601,11 @@ export function RetestSignoffStep({
   const timersRef = useRef<number[]>([]);
   const parserRef = useRef(createScenarioParser());
   const runAbortRef = useRef<AbortController | null>(null);
+  const lastMergedReportRef = useRef<unknown>(null);
+  const retryLedgerRef = useRef<Map<string, number>>(new Map());
+  const retryAbortRef = useRef<AbortController | null>(null);
+  const retryQueueRef = useRef<RetryQueuedJob[]>([]);
+  const retryDrainLockedRef = useRef(false);
   /** Blocks stray click/pointer completing on step 7 right after navigating from step 6 (same button region). */
   const retestPointerGuardRef = useRef(false);
   const retestGuardTimerRef = useRef<number | null>(null);
@@ -618,6 +655,7 @@ export function RetestSignoffStep({
       timersRef.current.forEach((id) => clearTimeout(id));
       if (tickRef.current) clearInterval(tickRef.current);
       runAbortRef.current?.abort();
+      retryAbortRef.current?.abort();
     };
   }, []);
 
@@ -720,6 +758,7 @@ export function RetestSignoffStep({
     liveFailedLabels,
     failedRows,
     runningScenarioLabel,
+    retryExecuting,
   ]);
 
   const groupedLogs = useMemo(() => {
@@ -750,24 +789,30 @@ export function RetestSignoffStep({
     parserRef.current = createScenarioParser();
     setRetestSessionSummary(null);
 
+    retryAbortRef.current?.abort();
+    retryAbortRef.current = null;
+    retryQueueRef.current.length = 0;
+    retryLedgerRef.current.clear();
+    lastMergedReportRef.current = null;
+    retryDrainLockedRef.current = false;
+    setRetryExecuting(false);
+
     const sel = useOrchestrationStore.getState().retestSelection;
     const api = (useOrchestrationStore.getState().apiBaseUrl || '').trim();
     const sid = (sessionId || '').trim();
-
-    const storyKeysForRun = storyKeysFromRetestSelection(jiraBugRows, sanityItems, sel);
-    const storyId =
-      storyKeysForRun[0] ||
-      completedStoryIdsForRun(bulkHierarchy)[0] ||
-      (primaryJiraIssueKey || '').trim() ||
-      undefined;
 
     const scenarioNamesForBehave =
       sel?.sanityIds?.length && sanityItems.length
         ? scenarioNamesFromSanitySelection(sanityItems, sel.sanityIds)
         : undefined;
 
-    const storyIdsForApi =
-      storyKeysForRun.length > 0 ? storyKeysForRun : storyId ? [storyId] : undefined;
+    const { storyIdsForApi, storyId } = computeRetestStreamScope(
+      sel,
+      jiraBugRows,
+      sanityItems,
+      bulkHierarchy,
+      primaryJiraIssueKey || ''
+    );
 
     const appendScopeLine = () => {
       const bugN = sel?.bugIds.length ?? 0;
@@ -939,6 +984,7 @@ export function RetestSignoffStep({
 
         const report = await fetchLatestReport(sid);
         if (report) {
+          lastMergedReportRef.current = report;
           setReportData(report);
           const features = getBehaveFeatureList(report);
           const cur = useOrchestrationStore.getState().bulkHierarchy;
@@ -946,7 +992,7 @@ export function RetestSignoffStep({
             setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, features));
           }
           const agg = aggregateScenarioStats(features);
-          setFailedRows(failedRowsFromReport(report));
+          setFailedRows(failedRowsFromReport(report, retryLedgerRef.current));
           setPassedDetailLabels(listScenarioLabelsFromBehaveReport(report, 'passed'));
           setLiveFailedLabels([]);
           setPassedCountDisplay(agg.passed);
@@ -986,6 +1032,207 @@ export function RetestSignoffStep({
     setReportData,
     setBulkHierarchy,
   ]);
+
+  /** Serial Behave rerun queue (Retest execution step). Same semantics as Execute, but folder scope uses retestSelection. */
+  const startRetryDrainIfIdle = () => {
+    if (retryDrainLockedRef.current) return;
+    const sid = (sessionId || '').trim();
+    const api = (apiBaseUrl || '').trim();
+    if (!sid || !api) return;
+    retryDrainLockedRef.current = true;
+    setRetryExecuting(true);
+    void (async () => {
+      try {
+        while (retryQueueRef.current.length > 0) {
+          retryAbortRef.current?.abort();
+          retryAbortRef.current = new AbortController();
+          const signal = retryAbortRef.current.signal;
+
+          const batch: RetryQueuedJob[] = [];
+          while (retryQueueRef.current.length > 0) {
+            batch.push(retryQueueRef.current.shift()!);
+          }
+
+          const batchBehaveNames: string[] = [];
+          const seenLower = new Set<string>();
+          for (const job of batch) {
+            const n = job.behaveScenarioName.trim();
+            if (!n) continue;
+            const kl = n.toLowerCase();
+            if (seenLower.has(kl)) continue;
+            seenLower.add(kl);
+            batchBehaveNames.push(n);
+          }
+          if (batchBehaveNames.length === 0) continue;
+
+          const batchDiag = batch.map((j) => j.displayId).join(', ');
+          const stScope = useOrchestrationStore.getState();
+          const { storyIdsForApi, storyId: scopeStoryId } = computeRetestStreamScope(
+            stScope.retestSelection,
+            jiraBugRows,
+            sanityItems,
+            stScope.bulkHierarchy as unknown[],
+            primaryJiraIssueKey || ''
+          );
+
+          if (!scopeStoryId) {
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: 'fail',
+                msg: `[retry] [${batchDiag}] no story key resolved for retest scope; cannot rerun scenarios.`,
+              },
+            ]);
+            continue;
+          }
+
+          parserRef.current = createScenarioParser();
+          const totalScenarios = batchBehaveNames.length;
+          setQueuedCount(totalScenarios);
+          setPassedCountDisplay(0);
+          setFailedCountDisplay(0);
+          setParserRunning(0);
+          setProgressPct(0);
+          setLiveFailedLabels([]);
+          setPassedDetailLabels([]);
+
+          try {
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: 'info',
+                msg: `[retry] Sending browser fetch → QA Agent: POST ${bffAbsoluteUrl('/api/qa/run-tests/stream')} — scenario_filters=${batchBehaveNames.map((x) => `"${x}"`).join(', ')}. Requests like POST /api/complex appear on your API-under-test (${api || 'unset api_base_url'}), which is separate from this URL.`,
+              },
+            ]);
+
+            await streamRunTests({
+              sessionId: sid,
+              apiBaseUrl: api,
+              storyIds: storyIdsForApi,
+              storyId: scopeStoryId,
+              scenarioNames: batchBehaveNames,
+              signal,
+              onLog: (channel, line) => {
+                parserRef.current.onLine(lineForScenarioParser(line));
+                const st = parserRef.current.state;
+                const cap =
+                  totalScenarios > 0 && st.summaryScenarioCap > 0
+                    ? Math.min(totalScenarios, st.summaryScenarioCap)
+                    : totalScenarios;
+                const run = st.active || st.stepPulse ? 1 : 0;
+                const done = st.completedPass + st.completedFail;
+                const queued = cap > 0 ? Math.max(0, cap - done - run) : 0;
+                setQueuedCount(queued);
+                setPassedCountDisplay(st.completedPass);
+                setFailedCountDisplay(st.completedFail);
+                setParserRunning(run);
+                setPassedDetailLabels([...st.passedScenarioLabels]);
+                setLiveFailedLabels([...st.failedScenarioLabels]);
+                setRunningScenarioLabel(runningLabelFromParserState(st));
+                if (cap > 0) {
+                  setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
+                } else {
+                  setProgressPct((p) => Math.min(95, p + 1));
+                }
+                setLiveFlat((prev) => [
+                  ...prev,
+                  {
+                    epicKey: 'BEHAVE',
+                    epicTitle: 'Behave test run',
+                    t: formatLogTime(),
+                    kind: inferLogKind(line, channel),
+                    msg: channel === 'stderr' ? `[retry stderr] ${line}` : `[retry] ${line}`,
+                  },
+                ]);
+              },
+            });
+
+            parserRef.current.flush();
+            const st = parserRef.current.state;
+            setPassedCountDisplay(st.completedPass);
+            setFailedCountDisplay(st.completedFail);
+            setParserRunning(0);
+            setQueuedCount(0);
+            setPassedDetailLabels([...st.passedScenarioLabels]);
+            setLiveFailedLabels([...st.failedScenarioLabels]);
+            setRunningScenarioLabel(null);
+
+            const patchReport = await fetchLatestReport(sid);
+            if (!patchReport) {
+              setLiveFlat((prev) => [
+                ...prev,
+                {
+                  epicKey: 'BEHAVE',
+                  epicTitle: 'Behave test run',
+                  t: formatLogTime(),
+                  kind: 'fail',
+                  msg: `[retry] [${batchDiag}] no Behave JSON report returned after rerun (-n filters: ${batchBehaveNames.map((x) => `"${x}"`).join(', ')}).`,
+                },
+              ]);
+              continue;
+            }
+
+            const merged = applyBehaveReportScenarioPatch(lastMergedReportRef.current ?? patchReport, patchReport);
+            lastMergedReportRef.current = merged;
+            setReportData(merged);
+
+            const features = getBehaveFeatureList(merged);
+            const cur = useOrchestrationStore.getState().bulkHierarchy;
+            if (Array.isArray(cur) && cur.length > 0 && features.length > 0) {
+              setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, features));
+            }
+            const agg = aggregateScenarioStats(features);
+            setFailedRows(failedRowsFromReport(merged, retryLedgerRef.current));
+            setPassedDetailLabels(listScenarioLabelsFromBehaveReport(merged, 'passed'));
+            setLiveFailedLabels([]);
+            setPassedCountDisplay(agg.passed);
+            setFailedCountDisplay(agg.failed);
+            setProgressPct(100);
+          } catch (e) {
+            if ((e as { name?: string }).name === 'AbortError') break;
+            const msg = e instanceof Error ? e.message : String(e);
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: 'fail',
+                msg: `[retry] [${batchDiag}] streamed run failed (${batchBehaveNames.map((x) => `"${x}"`).join(', ')}): ${msg}`,
+              },
+            ]);
+            const patchReportErr = await fetchLatestReport(sid).catch(() => null);
+            if (patchReportErr && lastMergedReportRef.current != null) {
+              const merged = applyBehaveReportScenarioPatch(lastMergedReportRef.current, patchReportErr);
+              lastMergedReportRef.current = merged;
+              const features = getBehaveFeatureList(merged);
+              const agg = aggregateScenarioStats(features);
+              setFailedRows(failedRowsFromReport(merged, retryLedgerRef.current));
+              setPassedCountDisplay(agg.passed);
+              setFailedCountDisplay(agg.failed);
+            }
+          }
+        }
+      } finally {
+        retryDrainLockedRef.current = false;
+        setQueuedCount(0);
+        setParserRunning(0);
+        setRunningScenarioLabel(null);
+        if (retryQueueRef.current.length > 0) {
+          startRetryDrainIfIdle();
+        } else {
+          setRetryExecuting(false);
+          setQueuedCount(0);
+        }
+      }
+    })();
+  };
 
   const handleRetestProceedToSummary = useCallback(() => {
     setQaFeedbackNotes('');
@@ -1220,6 +1467,14 @@ export function RetestSignoffStep({
 
   const abortRetestRun = useCallback(() => {
     runAbortRef.current?.abort();
+    retryAbortRef.current?.abort();
+    retryAbortRef.current = null;
+    retryQueueRef.current.length = 0;
+    retryLedgerRef.current.clear();
+    lastMergedReportRef.current = null;
+    retryDrainLockedRef.current = false;
+    setRetryExecuting(false);
+
     setRetestSelection(null);
     timersRef.current.forEach((id) => clearTimeout(id));
     timersRef.current = [];
@@ -1233,6 +1488,14 @@ export function RetestSignoffStep({
 
   const handleBackToConfig = () => {
     runAbortRef.current?.abort();
+    retryAbortRef.current?.abort();
+    retryAbortRef.current = null;
+    retryQueueRef.current.length = 0;
+    retryLedgerRef.current.clear();
+    lastMergedReportRef.current = null;
+    retryDrainLockedRef.current = false;
+    setRetryExecuting(false);
+
     setRetestSelection(null);
     timersRef.current.forEach((id) => clearTimeout(id));
     timersRef.current = [];
@@ -1250,22 +1513,40 @@ export function RetestSignoffStep({
     onBack();
   };
 
-  const retryFailedStable = useCallback((id: string, nextAttempt: number) => {
-    setFailedRows((prev) =>
-      prev.map((row) => (row.id === id && row.retryCount < 2 ? { ...row, retryCount: row.retryCount + 1 } : row))
-    );
+  const runningCount = (execSubphase === 'running' || retryExecuting) ? parserRunning : 0;
+  const executionComplete = execSubphase === 'complete';
+  const isRunningExec = execSubphase === 'running';
+
+  const enqueueFailedScenarioRetry = (row: FailedRow) => {
+    if (execSubphase !== 'complete' || row.retryCount >= 2) return;
+    const sid = (sessionId || '').trim();
+    const api = (apiBaseUrl || '').trim();
+    if (!sid || !api) return;
+    const nm = row.behaveScenarioName.trim();
+    if (!nm) return;
+
+    const nextLedger = Math.min(2, (retryLedgerRef.current.get(row.scenarioReportKey) ?? 0) + 1);
+    retryLedgerRef.current.set(row.scenarioReportKey, nextLedger);
+
+    setFailedRows((prev) => prev.filter((r) => r.scenarioReportKey !== row.scenarioReportKey));
+
     setRetryLogLines((prev) => [
       ...prev,
       {
         epicKey: 'BEHAVE',
-        msg: `[retry] ${id} — re-run scheduled (attempt ${nextAttempt}/2)`,
+        msg: `[retry queue] ${row.id} (${row.title}) attempt ${nextLedger}/2 — Behave -n "${nm}"`,
       },
     ]);
-  }, []);
 
-  const runningCount = execSubphase === 'running' ? parserRunning : 0;
-  const executionComplete = execSubphase === 'complete';
-  const isRunningExec = execSubphase === 'running';
+    retryQueueRef.current.push({
+      behaveScenarioName: nm,
+      scenarioReportKey: row.scenarioReportKey,
+      displayId: row.id,
+    });
+
+    startRetryDrainIfIdle();
+  };
+
   const retestRunIdle = execSubphase === 'idle';
   const retestRunRunning = execSubphase === 'running';
   const retestRunComplete = execSubphase === 'complete';
@@ -1485,10 +1766,12 @@ export function RetestSignoffStep({
             <Button
               type="button"
               variant={retestRunIdle ? 'default' : 'outline'}
-              disabled={retestRunRunning}
+              disabled={retestRunRunning || retryExecuting}
               title={
                 retestRunComplete
-                  ? 'Continue to retest summary'
+                  ? retryExecuting
+                    ? 'Retry rerun still in progress'
+                    : 'Continue to retest summary'
                   : retestRunRunning
                     ? 'Execution in progress'
                     : undefined
@@ -1507,8 +1790,17 @@ export function RetestSignoffStep({
                 </>
               ) : retestRunComplete ? (
                 <>
-                  Next
-                  <ChevronRight className="h-4 w-4 shrink-0" aria-hidden />
+                  {retryExecuting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                      Retrying…
+                    </>
+                  ) : (
+                    <>
+                      Next
+                      <ChevronRight className="h-4 w-4 shrink-0" aria-hidden />
+                    </>
+                  )}
                 </>
               ) : (
                 'Start Execution'
@@ -1517,7 +1809,7 @@ export function RetestSignoffStep({
           </div>
         </div>
 
-        {(isRunningExec || executionComplete) && (
+        {(isRunningExec || executionComplete || retryExecuting) && (
           <div
             className="rounded-xl border border-border/70 bg-muted/15 dark:bg-black/30 px-3 py-3 sm:px-4"
             aria-live="polite"
@@ -1743,7 +2035,7 @@ export function RetestSignoffStep({
                       variant="outline"
                       disabled={f.retryCount >= 2 || !executionComplete}
                       className="h-7 text-[10px] gap-1 border-red-500/40 text-red-100 hover:bg-red-950/80 shrink-0"
-                      onClick={() => retryFailedStable(f.id, f.retryCount + 1)}
+                      onClick={() => enqueueFailedScenarioRetry(f)}
                     >
                       <RotateCcw className="h-3 w-3" aria-hidden />
                       Retry ({Math.max(0, 2 - f.retryCount)} left)
@@ -1798,10 +2090,16 @@ export function RetestSignoffStep({
             <Button
               type="button"
               className={cn('gap-2 px-6', ACCENT_BTN)}
+              disabled={retryExecuting}
+              title={retryExecuting ? 'Retry rerun still in progress' : undefined}
               onClick={handleRetestProceedToSummary}
             >
               Next — view summary
-              <ChevronRight className="h-4 w-4 shrink-0" aria-hidden />
+              {retryExecuting ? (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden />
+              ) : (
+                <ChevronRight className="h-4 w-4 shrink-0" aria-hidden />
+              )}
             </Button>
           ) : (
             <div className="h-10 sm:h-9" aria-hidden />

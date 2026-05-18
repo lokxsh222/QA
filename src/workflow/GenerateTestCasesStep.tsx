@@ -65,6 +65,8 @@ interface ACGenNode {
   code: string;
   description: string;
   classification: ACClassification;
+  /** Parsed Gherkin tags (`@smoke`, `@api`, …); empty means fall back to classification-only badge. */
+  tags: string[];
   /** Steps in this scenario (legacy field name). */
   testCount: number;
   tests: GeneratedTC[];
@@ -106,6 +108,47 @@ function classificationBadgeVariant(c: ACClassification): 'tcPositive' | 'tcNega
   return 'tcEdge';
 }
 
+function normalizeScenarioTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const x of raw) {
+    let t = String(x || '').trim();
+    if (!t) continue;
+    const bare = t.replace(/^@+/, '').replace(/\s+/g, '').toLowerCase();
+    if (!bare) continue;
+    t = `@${bare}`;
+    if (seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+  }
+  return out.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+
+function classificationFromGherkinTags(tags: string[]): ACClassification {
+  const names = tags.map((t) => t.replace(/^@/, '').toLowerCase());
+  if (names.includes('negative')) return 'negative';
+  if (names.includes('edge')) return 'edge';
+  return 'positive';
+}
+
+function formatTagLabel(raw: string): string {
+  const s = String(raw).replace(/^@/, '').trim().toLowerCase();
+  if (!s) return raw;
+  if (s === 'api') return 'API';
+  if (s === 'ui') return 'UI';
+  if (s === 'e2e') return 'E2E';
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function tagBadgeVariant(tag: string): 'tcPositive' | 'tcNegative' | 'tcEdge' | 'secondary' {
+  const n = tag.replace(/^@/, '').toLowerCase();
+  if (n === 'positive') return 'tcPositive';
+  if (n === 'negative') return 'tcNegative';
+  if (n === 'wip' || n === 'skip' || n === 'edge') return 'tcEdge';
+  return 'secondary';
+}
+
 function bulkHierarchyToEpicGenNodes(hierarchy: unknown[]): EpicGenNode[] {
   if (!Array.isArray(hierarchy) || hierarchy.length === 0) return [];
   return hierarchy.map((epicRaw, ei) => {
@@ -120,7 +163,7 @@ function bulkHierarchyToEpicGenNodes(hierarchy: unknown[]): EpicGenNode[] {
           fileName?: string;
           parsedFeatures?: {
             name: string;
-            scenarios: { name: string; steps: { text: string }[] }[];
+            scenarios: { name: string; tags?: string[]; steps: { text: string }[] }[];
           }[];
         }[];
       };
@@ -141,12 +184,14 @@ function bulkHierarchyToEpicGenNodes(hierarchy: unknown[]): EpicGenNode[] {
               id: `${sid}-T-${acnodes.length}-${ti}`,
               title: st.text,
             }));
+            const tagList = normalizeScenarioTags(sc.tags);
             const scenarioDisplayText = formatScenarioFragmentDisplay(sc);
             acnodes.push({
               uid: acUid,
               code: `AC-${String(acnodes.length + 1).padStart(2, '0')}`,
               description: sc.name,
-              classification: 'positive',
+              classification: classificationFromGherkinTags(tagList),
+              tags: tagList,
               testCount: tests.length,
               tests,
               scenarioDisplayText,
@@ -168,6 +213,7 @@ function bulkHierarchyToEpicGenNodes(hierarchy: unknown[]): EpicGenNode[] {
           description:
             story.status === 'failed' ? String(story.message || 'Generation failed') : 'No scenarios parsed yet',
           classification: 'negative',
+          tags: [],
           testCount: 0,
           tests: [],
           scenarioDisplayText: '',
@@ -220,6 +266,59 @@ function mergeJiraUserStoryIntoEpicNodes(epics: EpicGenNode[], jiraRows: JiraSto
   }));
 }
 
+function enrichAcceptanceCriterionWithIntentTags(ac: ACGenNode, intentTags: string[]): ACGenNode {
+  const merged = normalizeScenarioTags([...ac.tags, ...intentTags]);
+  const prevKey = JSON.stringify(ac.tags.map((x) => x.replace(/^@+/, '').toLowerCase()));
+  const nextKey = JSON.stringify(merged.map((x) => x.replace(/^@+/, '').toLowerCase()));
+  if (prevKey === nextKey) return ac;
+  const classified = classificationFromGherkinTags(merged);
+  const base: ACGenNode = { ...ac, tags: merged, classification: classified };
+  const parsed = parseScenarioFragment(ac.scenarioDisplayText.trim() || '');
+  if (parsed.ok) {
+    return {
+      ...base,
+      scenarioDisplayText: formatScenarioFragmentDisplay({
+        ...parsed.scenario,
+        tags: merged.length ? merged : undefined,
+        name: parsed.scenario.name.trim() ? parsed.scenario.name : ac.description,
+      }),
+    };
+  }
+  return base;
+}
+
+/** Merge `intent_plan[].tags` (per scenario name) with parsed Gherkin tags so badges match TCG output. */
+function mergeIntentPlanTagsIntoEpicNodes(
+  epics: EpicGenNode[],
+  intentPlansByStory: Record<string, unknown[]>
+): EpicGenNode[] {
+  const plans = intentPlansByStory || {};
+  return epics.map((e) => ({
+    ...e,
+    stories: e.stories.map((story) => {
+      const plan = plans[String(story.key)];
+      if (!Array.isArray(plan) || plan.length === 0) return story;
+      const intentByScenario = new Map<string, string[]>();
+      for (const item of plan) {
+        if (typeof item !== 'object' || item === null) continue;
+        const name = String((item as { name?: string }).name || '').trim();
+        if (!name) continue;
+        const it = normalizeScenarioTags((item as { tags?: unknown }).tags);
+        if (it.length) intentByScenario.set(name.toLowerCase(), it);
+      }
+      if (intentByScenario.size === 0) return story;
+      return {
+        ...story,
+        acceptanceCriteria: story.acceptanceCriteria.map((ac) => {
+          const it = intentByScenario.get(ac.description.trim().toLowerCase());
+          if (!it?.length) return ac;
+          return enrichAcceptanceCriterionWithIntentTags(ac, it);
+        }),
+      };
+    }),
+  }));
+}
+
 function ACScenarioCard({
   ac,
   onAiEdit,
@@ -232,15 +331,26 @@ function ACScenarioCard({
   const bv = classificationBadgeVariant(ac.classification);
   const canPersist = Boolean(ac.scenarioRef);
   const labelSteps = `${ac.testCount} step${ac.testCount === 1 ? '' : 's'}`;
+  const showGherkinTags = Array.isArray(ac.tags) && ac.tags.length > 0;
 
   return (
     <div className="rounded-xl bg-card/80 shadow-sm overflow-visible space-y-3 p-4">
       <div className="flex flex-wrap items-center gap-2 gap-y-2">
         <span className="font-mono text-xs font-semibold text-[#d4a574] shrink-0">{ac.code}</span>
         <span className="text-sm text-foreground flex-1 min-w-[160px] leading-snug">{ac.description}</span>
-        <Badge variant={bv} className="shrink-0 normal-case">
-          {classificationLabel(ac.classification)}
-        </Badge>
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0 max-w-[min(100%,28rem)] justify-end sm:justify-start">
+          {showGherkinTags ? (
+            ac.tags.map((tg) => (
+              <Badge key={tg} variant={tagBadgeVariant(tg)} className="normal-case text-[11px] px-2 py-0">
+                {formatTagLabel(tg)}
+              </Badge>
+            ))
+          ) : (
+            <Badge variant={bv} className="shrink-0 normal-case">
+              {classificationLabel(ac.classification)}
+            </Badge>
+          )}
+        </div>
         <span className="text-xs text-muted-foreground tabular-nums shrink-0">{labelSteps}</span>
         <div className="flex shrink-0 flex-wrap items-center gap-2 ml-auto">
           <Button
@@ -315,13 +425,18 @@ export function GenerateTestCasesStep({
   const setStats = useOrchestrationStore((s) => s.setStats);
   const setGenerateStatus = useOrchestrationStore((s) => s.setGenerateStatus);
   const setPrimaryJiraIssueKey = useOrchestrationStore((s) => s.setPrimaryJiraIssueKey);
+  const intentPlansByStory = useOrchestrationStore((s) => s.intentPlansByStory);
 
   const pendingRevealGenerateTestTree = useWizardStore((s) => s.pendingRevealGenerateTestTree);
   const setPendingRevealGenerateTestTree = useWizardStore((s) => s.setPendingRevealGenerateTestTree);
 
   const displayEpics = useMemo(
-    () => mergeJiraUserStoryIntoEpicNodes(bulkHierarchyToEpicGenNodes(bulkHierarchy), jiraStories),
-    [bulkHierarchy, jiraStories]
+    () =>
+      mergeIntentPlanTagsIntoEpicNodes(
+        mergeJiraUserStoryIntoEpicNodes(bulkHierarchyToEpicGenNodes(bulkHierarchy), jiraStories),
+        intentPlansByStory
+      ),
+    [bulkHierarchy, jiraStories, intentPlansByStory]
   );
   const treeEpics = displayEpics;
 

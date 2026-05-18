@@ -19,17 +19,20 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
-import { apiUrl } from '@/apiBase';
+import { apiUrl, bffAbsoluteUrl } from '@/apiBase';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { streamRunTests } from '@/api/runTests';
 import { fetchLatestReport } from '@/api/reports';
 import {
   aggregateScenarioStats,
+  applyBehaveReportScenarioPatch,
+  basenameFromBehaveLocation,
+  behaveScenarioReportKey,
   getBehaveFeatureList,
   listScenarioLabelsFromBehaveReport,
   mergeTestExecutionIntoHierarchy,
 } from '@/lib/behaveReport';
-import { aggregateScenarioCountForStory, listPlannedScenarioLabelsForStory } from '@/lib/qaPipeline';
+import { aggregateScenarioCountForStory, listPlannedScenarioLabelsForStory, pendingScenarioTitlesNotInBehaveReport } from '@/lib/qaPipeline';
 import { createScenarioParser, buildScenarioLabel } from '@/lib/behaveStreamScenarioParser';
 import { completedStoryIdsForRun } from '@/lib/storyKeysEligible';
 import { publishFailedBugsToJira } from '@/api/publish';
@@ -88,7 +91,20 @@ function runningLabelFromParserState(st: {
 interface FailedRow {
   id: string;
   title: string;
+  /** Gherkin scenario name substring for Behave `-n`. */
+  behaveScenarioName: string;
+  /** `featureBasename NUL scenarioName`; stable across reordering failed rows after retries. */
+  scenarioReportKey: string;
   retryCount: number;
+}
+
+type RetryQueuedJob = { behaveScenarioName: string; scenarioReportKey: string; displayId: string };
+
+/** Stable sidebar label derived from behaveScenarioReportKey (feature file › scenario name). */
+function stableFailedRowId(scenarioReportKey: string): string {
+  const parts = scenarioReportKey.split('\u0000').filter(Boolean);
+  if (parts.length >= 2) return `${parts[0]} › ${parts[1]}`;
+  return parts[0] || scenarioReportKey || 'scenario';
 }
 
 function formatLogTime(): string {
@@ -124,25 +140,31 @@ function lineForScenarioParser(raw: string): string {
   return raw;
 }
 
-function failedRowsFromReport(report: unknown): FailedRow[] {
+function failedRowsFromReport(report: unknown, retryLedger?: Map<string, number>): FailedRow[] {
   const features = getBehaveFeatureList(report);
   const rows: FailedRow[] = [];
   let n = 0;
   for (const feature of features) {
     const f = feature as {
       name?: string;
+      location?: string;
       elements?: { type?: string; name?: string; status?: string }[];
     };
+    const basename = basenameFromBehaveLocation(f.location);
     for (const el of f.elements || []) {
       if (el.type === 'background') continue;
       if (!el.name) continue;
       const st = (el.status || '').toLowerCase();
       if (st !== 'failed' && st !== 'error') continue;
+      const scenarioReportKey = behaveScenarioReportKey(basename, el.name);
+      const ledgerRetries = retryLedger?.get(scenarioReportKey) ?? 0;
       n += 1;
       rows.push({
-        id: `SC-${n}`,
+        id: stableFailedRowId(scenarioReportKey),
         title: `${f.name || 'Feature'} — ${el.name}`,
-        retryCount: 0,
+        behaveScenarioName: el.name,
+        scenarioReportKey,
+        retryCount: Math.min(2, ledgerRetries),
       });
     }
   }
@@ -238,6 +260,7 @@ export function ExecuteTestSuiteStep({
   const primaryJiraIssueKey = useOrchestrationStore((s) => s.primaryJiraIssueKey);
   const jiraAccessToken = useOrchestrationStore((s) => s.jiraAccessToken);
   const stats = useOrchestrationStore((s) => s.stats);
+  const reportData = useOrchestrationStore((s) => s.reportData);
   const setReportData = useOrchestrationStore((s) => s.setReportData);
   const setBulkHierarchy = useOrchestrationStore((s) => s.setBulkHierarchy);
 
@@ -270,6 +293,17 @@ export function ExecuteTestSuiteStep({
   const parserRef = useRef(createScenarioParser());
   const runAbortRef = useRef<AbortController | null>(null);
 
+  const lastMergedReportRef = useRef<unknown>(null);
+  /** Per-scenario-report-key consumer retries consumed (cap 2) for rebuilding failedRows after merges. */
+  const retryLedgerRef = useRef<Map<string, number>>(new Map());
+  const retryAbortRef = useRef<AbortController | null>(null);
+  const retryQueueRef = useRef<RetryQueuedJob[]>([]);
+  const retryDrainLockedRef = useRef(false);
+  /** Scenarios waiting on a Behave retry stream (keeps row visible in the failed list). */
+  const retryPendingScenarioKeysRef = useRef<Set<string>>(new Set());
+  const [retryPendingBump, setRetryPendingBump] = useState(0);
+  const [retryExecuting, setRetryExecuting] = useState(false);
+
   const [elapsedMs, setElapsedMs] = useState(0);
   const runStartedAtRef = useRef<number | null>(null);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -282,6 +316,7 @@ export function ExecuteTestSuiteStep({
       timersRef.current.forEach(clearTimeout);
       if (tickRef.current) clearInterval(tickRef.current);
       runAbortRef.current?.abort();
+      retryAbortRef.current?.abort();
     };
   }, []);
 
@@ -380,16 +415,255 @@ export function ExecuteTestSuiteStep({
     liveFailedLabels,
     failedRows,
     runningScenarioLabel,
+    retryExecuting,
   ]);
+
+  /** Serial Behave rerun queue (Execute step retries). Duplicate Gherkin scenario titles across `.feature` files collide on `-n` filters, same as Behave. */
+  const startRetryDrainIfIdle = () => {
+    if (retryDrainLockedRef.current) return;
+    const sid = (sessionId || '').trim();
+    const api = (apiBaseUrl || '').trim();
+    if (!sid || !api) return;
+    retryDrainLockedRef.current = true;
+    setRetryExecuting(true);
+    void (async () => {
+      try {
+        while (retryQueueRef.current.length > 0) {
+          retryAbortRef.current?.abort();
+          retryAbortRef.current = new AbortController();
+          const signal = retryAbortRef.current.signal;
+
+          const batch: RetryQueuedJob[] = [];
+          while (retryQueueRef.current.length > 0) {
+            batch.push(retryQueueRef.current.shift()!);
+          }
+
+          const releasePendingForBatch = () => {
+            let changed = false;
+            for (const j of batch) {
+              if (retryPendingScenarioKeysRef.current.delete(j.scenarioReportKey)) changed = true;
+            }
+            if (changed) setRetryPendingBump((x) => x + 1);
+          };
+
+          const batchBehaveNames: string[] = [];
+          const seenLower = new Set<string>();
+          for (const job of batch) {
+            const n = job.behaveScenarioName.trim();
+            if (!n) continue;
+            const kl = n.toLowerCase();
+            if (seenLower.has(kl)) continue;
+            seenLower.add(kl);
+            batchBehaveNames.push(n);
+          }
+          if (batchBehaveNames.length === 0) {
+            releasePendingForBatch();
+            continue;
+          }
+
+          const batchDiag = batch.map((j) => j.displayId).join(', ');
+          parserRef.current = createScenarioParser();
+          const totalScenarios = batchBehaveNames.length;
+          setQueuedCount(totalScenarios);
+          setPassedCountDisplay(0);
+          setFailedCountDisplay(0);
+          setParserRunning(0);
+          setProgressPct(0);
+          setLiveFailedLabels([]);
+          setPassedDetailLabels([]);
+
+          try {
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: 'info',
+                msg: `[retry] Sending browser fetch → QA Agent: POST ${bffAbsoluteUrl('/api/qa/run-tests/stream')} — scenario_filters=${batchBehaveNames.map((x) => `"${x}"`).join(', ')}. Requests like POST /api/complex appear on your API-under-test (${api || 'unset api_base_url'}), which is separate from this URL.`,
+              },
+            ]);
+
+            await streamRunTests({
+              sessionId: sid,
+              apiBaseUrl: api,
+              storyIds: storiesGeneratedForRun,
+              storyId: resolvedRunStoryId || undefined,
+              scenarioNames: batchBehaveNames,
+              signal,
+              onLog: (channel, line) => {
+                parserRef.current.onLine(lineForScenarioParser(line));
+                const st = parserRef.current.state;
+                const cap =
+                  totalScenarios > 0 && st.summaryScenarioCap > 0
+                    ? Math.min(totalScenarios, st.summaryScenarioCap)
+                    : totalScenarios;
+                const run = st.active || st.stepPulse ? 1 : 0;
+                const done = st.completedPass + st.completedFail;
+                const queued = cap > 0 ? Math.max(0, cap - done - run) : 0;
+                setQueuedCount(queued);
+                setPassedCountDisplay(st.completedPass);
+                setFailedCountDisplay(st.completedFail);
+                setParserRunning(run);
+                setPassedDetailLabels([...st.passedScenarioLabels]);
+                setLiveFailedLabels([...st.failedScenarioLabels]);
+                setRunningScenarioLabel(runningLabelFromParserState(st));
+                if (cap > 0) {
+                  setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
+                } else {
+                  setProgressPct((p) => Math.min(95, p + 1));
+                }
+                setLiveFlat((prev) => [
+                  ...prev,
+                  {
+                    epicKey: 'BEHAVE',
+                    epicTitle: 'Behave test run',
+                    t: formatLogTime(),
+                    kind: inferLogKind(line, channel),
+                    msg: channel === 'stderr' ? `[retry stderr] ${line}` : `[retry] ${line}`,
+                  },
+                ]);
+              },
+            });
+
+            parserRef.current.flush();
+            const st = parserRef.current.state;
+            setPassedCountDisplay(st.completedPass);
+            setFailedCountDisplay(st.completedFail);
+            setParserRunning(0);
+            setQueuedCount(0);
+            setPassedDetailLabels([...st.passedScenarioLabels]);
+            setLiveFailedLabels([...st.failedScenarioLabels]);
+            setRunningScenarioLabel(null);
+
+            const patchReport = await fetchLatestReport(sid);
+            if (!patchReport) {
+              setLiveFlat((prev) => [
+                ...prev,
+                {
+                  epicKey: 'BEHAVE',
+                  epicTitle: 'Behave test run',
+                  t: formatLogTime(),
+                  kind: 'fail',
+                  msg: `[retry] [${batchDiag}] no Behave JSON report returned after rerun (-n filters: ${batchBehaveNames.map((x) => `"${x}"`).join(', ')}).`,
+                },
+              ]);
+              releasePendingForBatch();
+              continue;
+            }
+
+            const merged = applyBehaveReportScenarioPatch(lastMergedReportRef.current ?? patchReport, patchReport);
+            lastMergedReportRef.current = merged;
+            setReportData(merged);
+
+            const features = getBehaveFeatureList(merged);
+            const cur = useOrchestrationStore.getState().bulkHierarchy;
+            if (Array.isArray(cur) && cur.length > 0 && features.length > 0) {
+              setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, features));
+            }
+            const agg = aggregateScenarioStats(features);
+            setFailedRows(failedRowsFromReport(merged, retryLedgerRef.current));
+            setPassedDetailLabels(listScenarioLabelsFromBehaveReport(merged, 'passed'));
+            setLiveFailedLabels([]);
+            setPassedCountDisplay(agg.passed);
+            setFailedCountDisplay(agg.failed);
+            setProgressPct(100);
+            releasePendingForBatch();
+          } catch (e) {
+            if ((e as { name?: string }).name === 'AbortError') {
+              releasePendingForBatch();
+              break;
+            }
+            const msg = e instanceof Error ? e.message : String(e);
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: 'fail',
+                msg: `[retry] [${batchDiag}] streamed run failed (${batchBehaveNames.map((x) => `"${x}"`).join(', ')}): ${msg}`,
+              },
+            ]);
+            const patchReportErr = await fetchLatestReport(sid).catch(() => null);
+            if (patchReportErr && lastMergedReportRef.current != null) {
+              const merged = applyBehaveReportScenarioPatch(lastMergedReportRef.current, patchReportErr);
+              lastMergedReportRef.current = merged;
+              const features = getBehaveFeatureList(merged);
+              const agg = aggregateScenarioStats(features);
+              setFailedRows(failedRowsFromReport(merged, retryLedgerRef.current));
+              setPassedCountDisplay(agg.passed);
+              setFailedCountDisplay(agg.failed);
+            }
+            releasePendingForBatch();
+          }
+        }
+      } finally {
+        retryDrainLockedRef.current = false;
+        setQueuedCount(0);
+        setParserRunning(0);
+        setRunningScenarioLabel(null);
+        if (retryQueueRef.current.length > 0) {
+          startRetryDrainIfIdle();
+        } else {
+          setRetryExecuting(false);
+          setQueuedCount(0);
+        }
+      }
+    })();
+  };
 
   const groupedLogs = useMemo(() => {
     if (liveFlat.length > 0) return groupLinesForDisplay(liveFlat);
     return [];
   }, [liveFlat]);
 
-  const runningCount = isRunning ? parserRunning : 0;
+  const runningCount = (isRunning || retryExecuting) ? parserRunning : 0;
+
+  const enqueueFailedScenarioRetry = (row: FailedRow) => {
+    if (!executionComplete || row.retryCount >= 2) return;
+    const sid = (sessionId || '').trim();
+    const api = (apiBaseUrl || '').trim();
+    if (!sid || !api) return;
+    const nm = row.behaveScenarioName.trim();
+    if (!nm) return;
+
+    if (retryPendingScenarioKeysRef.current.has(row.scenarioReportKey)) return;
+
+    const nextLedger = Math.min(2, (retryLedgerRef.current.get(row.scenarioReportKey) ?? 0) + 1);
+    retryLedgerRef.current.set(row.scenarioReportKey, nextLedger);
+
+    retryPendingScenarioKeysRef.current.add(row.scenarioReportKey);
+    setRetryPendingBump((x) => x + 1);
+
+    setRetryLogLines((prev) => [
+      ...prev,
+      {
+        epicKey: 'BEHAVE',
+        msg: `[retry queue] ${row.id} (${row.title}) attempt ${nextLedger}/2 — Behave -n "${nm}"`,
+      },
+    ]);
+
+    retryQueueRef.current.push({
+      behaveScenarioName: nm,
+      scenarioReportKey: row.scenarioReportKey,
+      displayId: row.id,
+    });
+
+    startRetryDrainIfIdle();
+  };
 
   const handleStartExecution = () => {
+    retryAbortRef.current?.abort();
+    retryAbortRef.current = null;
+    retryQueueRef.current.length = 0;
+    retryLedgerRef.current.clear();
+    retryDrainLockedRef.current = false;
+    lastMergedReportRef.current = null;
+    setRetryExecuting(false);
+    retryPendingScenarioKeysRef.current.clear();
+    setRetryPendingBump((x) => x + 1);
+
     runAbortRef.current?.abort();
     runAbortRef.current = new AbortController();
     const signal = runAbortRef.current.signal;
@@ -505,21 +779,110 @@ export function ExecuteTestSuiteStep({
         setLiveFailedLabels([...st.failedScenarioLabels]);
         setRunningScenarioLabel(null);
 
-        const report = await fetchLatestReport(sessionId);
-        if (report) {
-          setReportData(report);
-          const features = getBehaveFeatureList(report);
+        const hydrateFromBehaveSnapshot = (rep: unknown) => {
+          lastMergedReportRef.current = rep;
+          setReportData(rep);
+          const feats = getBehaveFeatureList(rep);
           const cur = useOrchestrationStore.getState().bulkHierarchy;
-          if (Array.isArray(cur) && cur.length > 0 && features.length > 0) {
-            setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, features));
+          if (Array.isArray(cur) && cur.length > 0 && feats.length > 0) {
+            setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, feats));
           }
-          const agg = aggregateScenarioStats(features);
-          setFailedRows(failedRowsFromReport(report));
-          setPassedDetailLabels(listScenarioLabelsFromBehaveReport(report, 'passed'));
+          const agg = aggregateScenarioStats(feats);
+          setFailedRows(failedRowsFromReport(rep, retryLedgerRef.current));
+          setPassedDetailLabels(listScenarioLabelsFromBehaveReport(rep, 'passed'));
           setLiveFailedLabels([]);
           setPassedCountDisplay(agg.passed);
           setFailedCountDisplay(agg.failed);
+        };
+
+        let consolidatedReport: unknown | null = await fetchLatestReport(sessionId);
+        if (consolidatedReport) hydrateFromBehaveSnapshot(consolidatedReport);
+
+        const queuedScenarioTitlesGap = consolidatedReport
+          ? pendingScenarioTitlesNotInBehaveReport(consolidatedReport, plannedScenarioLabels)
+          : [];
+        if (!signal.aborted && queuedScenarioTitlesGap.length > 0) {
+          setLiveFlat((prev) => [
+            ...prev,
+            {
+              epicKey: 'BEHAVE',
+              epicTitle: 'Behave test run',
+              t: formatLogTime(),
+              kind: 'info',
+              msg: `[suite follow-up] ${queuedScenarioTitlesGap.length} queued planner scenario(s) absent from Behave JSON → POST ${bffAbsoluteUrl('/api/qa/run-tests/stream')} with ${queuedScenarioTitlesGap.map((x) => `-n "${x}"`).join(', ')}. SUT traffic (e.g. /api/complex) uses api_base_url from Execution setup (${api}).`,
+            },
+          ]);
+
+          parserRef.current = createScenarioParser();
+          const followTotal = queuedScenarioTitlesGap.length;
+          setQueuedCount(followTotal);
+          setPassedCountDisplay(0);
+          setFailedCountDisplay(0);
+          setProgressPct(0);
+
+          await streamRunTests({
+            sessionId,
+            apiBaseUrl: api,
+            storyIds: storiesGeneratedForRun,
+            storyId: resolvedRunStoryId || undefined,
+            scenarioNames: queuedScenarioTitlesGap,
+            signal,
+            onLog: (channel, line) => {
+              parserRef.current.onLine(lineForScenarioParser(line));
+              const pst = parserRef.current.state;
+              const cap =
+                followTotal > 0 && pst.summaryScenarioCap > 0
+                  ? Math.min(followTotal, pst.summaryScenarioCap)
+                  : followTotal;
+              const run = pst.active || pst.stepPulse ? 1 : 0;
+              const done = pst.completedPass + pst.completedFail;
+              const q = cap > 0 ? Math.max(0, cap - done - run) : 0;
+              setQueuedCount(q);
+              setPassedCountDisplay(pst.completedPass);
+              setFailedCountDisplay(pst.completedFail);
+              setParserRunning(run);
+              setPassedDetailLabels([...pst.passedScenarioLabels]);
+              setLiveFailedLabels([...pst.failedScenarioLabels]);
+              setRunningScenarioLabel(runningLabelFromParserState(pst));
+              if (cap > 0) {
+                setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
+              }
+              setLiveFlat((prev) => [
+                ...prev,
+                {
+                  epicKey: 'BEHAVE',
+                  epicTitle: 'Behave test run',
+                  t: formatLogTime(),
+                  kind: inferLogKind(line, channel),
+                  msg:
+                    channel === 'stderr'
+                      ? `[suite follow-up stderr] ${line}`
+                      : `[suite follow-up] ${line}`,
+                },
+              ]);
+            },
+          });
+
+          parserRef.current.flush();
+          const stFu = parserRef.current.state;
+          setPassedCountDisplay(stFu.completedPass);
+          setFailedCountDisplay(stFu.completedFail);
+          setParserRunning(0);
+          setQueuedCount(0);
+          setPassedDetailLabels([...stFu.passedScenarioLabels]);
+          setLiveFailedLabels([...stFu.failedScenarioLabels]);
+          setRunningScenarioLabel(null);
+
+          const patchFu = await fetchLatestReport(sessionId);
+          if (patchFu) {
+            consolidatedReport =
+              consolidatedReport != null
+                ? applyBehaveReportScenarioPatch(consolidatedReport, patchFu)
+                : patchFu;
+            hydrateFromBehaveSnapshot(consolidatedReport);
+          }
         }
+
         setProgressPct(100);
         setPhase('complete');
       } catch (e) {
@@ -573,6 +936,7 @@ export function ExecuteTestSuiteStep({
         sessionId: sid,
         storyKey,
         accessToken: jiraAccessToken,
+        behaveReport: reportData ?? undefined,
       });
       if (result.success) {
         setPublishedBugs(result.created);
@@ -598,20 +962,7 @@ export function ExecuteTestSuiteStep({
       setPublishPhase('idle');
       setPublishError(e instanceof Error ? e.message : String(e));
     }
-  }, [executionComplete, resolvedRunStoryId, sessionId, jiraAccessToken, hasFailures]);
-
-  const retryFailedStable = useCallback((id: string, nextAttempt: number) => {
-    setFailedRows((prev) =>
-      prev.map((row) => (row.id === id && row.retryCount < 2 ? { ...row, retryCount: row.retryCount + 1 } : row))
-    );
-    setRetryLogLines((prev) => [
-      ...prev,
-      {
-        epicKey: 'BEHAVE',
-        msg: `[retry] ${id} — re-run scheduled (attempt ${nextAttempt}/2)`,
-      },
-    ]);
-  }, []);
+  }, [executionComplete, resolvedRunStoryId, sessionId, jiraAccessToken, hasFailures, reportData]);
 
   const summaryEpicCount = bulkHierarchy.length;
 
@@ -869,27 +1220,41 @@ export function ExecuteTestSuiteStep({
               defaultOpen={executionComplete}
               className="bg-red-950/55 text-red-300 border-red-900/30"
             >
-              {failedRows.map((f) => (
+              {failedRows.map((f) => {
+                void retryPendingBump;
+                const retryQueued = retryPendingScenarioKeysRef.current.has(f.scenarioReportKey);
+                return (
                 <div
-                  key={f.id}
+                  key={f.scenarioReportKey}
                   className="flex flex-wrap items-center justify-between gap-2 py-1.5 border-b border-red-900/25 last:border-0"
                 >
                   <span className="text-red-100/95 min-w-0">
                     <span className="font-mono text-[10px] text-red-400">{f.id}</span> · {f.title}
+                    {retryQueued ? (
+                      <span className="ml-2 text-[10px] text-amber-300/95">(retry queued…)</span>
+                    ) : null}
                   </span>
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={f.retryCount >= 2 || !executionComplete}
+                    disabled={f.retryCount >= 2 || !executionComplete || retryQueued || retryExecuting}
+                    title={
+                      retryQueued
+                        ? 'This scenario is queued for a Behave rerun'
+                        : retryExecuting
+                          ? 'Another retry batch is running'
+                          : undefined
+                    }
                     className="h-7 text-[10px] gap-1 border-red-500/40 text-red-100 hover:bg-red-950/80 shrink-0"
-                    onClick={() => retryFailedStable(f.id, f.retryCount + 1)}
+                    onClick={() => enqueueFailedScenarioRetry(f)}
                   >
                     <RotateCcw className="h-3 w-3" aria-hidden />
-                    Retry ({Math.max(0, 2 - f.retryCount)} left)
+                    {retryQueued ? 'Queued' : `Retry (${Math.max(0, 2 - f.retryCount)} left)`}
                   </Button>
                 </div>
-              ))}
+                );
+              })}
               {failedRows.length === 0 &&
                 liveFailedLabels.map((title, i) => (
                   <div
@@ -953,6 +1318,7 @@ export function ExecuteTestSuiteStep({
                 className={cn('gap-2 h-11 px-8 rounded-xl font-semibold shadow-sm', ACCENT_BTN)}
                 disabled={
                   !executionComplete ||
+                  retryExecuting ||
                   publishPhase === 'publishing' ||
                   !hasFailures ||
                   !(resolvedRunStoryId || '').trim()
@@ -960,7 +1326,9 @@ export function ExecuteTestSuiteStep({
                 title={
                   !executionComplete
                     ? 'Finish execution first'
-                    : !hasFailures
+                    : retryExecuting
+                      ? 'Wait for queued scenario retries to finish'
+                      : !hasFailures
                       ? 'No failed scenarios in the Behave report'
                       : !(resolvedRunStoryId || '').trim()
                         ? 'Set a user story (primary Jira key or completed generation) first'

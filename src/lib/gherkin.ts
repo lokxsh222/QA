@@ -10,6 +10,8 @@ export interface GherkinStep {
 
 export interface GherkinScenario {
   name: string;
+  /** Behave/Gherkin tags for this scenario (each entry includes `@`, e.g. `@smoke`). */
+  tags?: string[];
   steps: GherkinStep[];
 }
 
@@ -29,6 +31,22 @@ export function parseGherkin(content: string): GherkinFeature[] {
   let insideDocstring = false;
   let docstringDelimiter: string | null = null;
   let docstringLines: string[] = [];
+  /** Tags collected from consecutive `@…` lines immediately before the next Scenario. */
+  let pendingScenarioTags: string[] = [];
+
+  /** True when the whole line is only whitespace-separated Gherkin tags. */
+  const isTagOnlyLine = (t: string): boolean => {
+    if (!t || t.startsWith('#')) return false;
+    const parts = t.split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return false;
+    return parts.every((p) => /^@[^\s]+$/.test(p));
+  };
+
+  const parseTagsOnLine = (t: string): string[] =>
+    t
+      .split(/\s+/)
+      .map((x) => x.trim())
+      .filter((x) => /^@[^\s]+$/.test(x));
 
   lines.forEach((line) => {
     const trimmed = line.trim();
@@ -52,6 +70,7 @@ export function parseGherkin(content: string): GherkinFeature[] {
       return;
     }
     if (trimmed.startsWith('Feature:')) {
+      pendingScenarioTags = [];
       currentFeature = {
         name: trimmed.replace('Feature:', '').trim(),
         scenarios: [],
@@ -63,11 +82,18 @@ export function parseGherkin(content: string): GherkinFeature[] {
       currentTable = [];
       return;
     }
+    if (isTagOnlyLine(trimmed)) {
+      pendingScenarioTags.push(...parseTagsOnLine(trimmed));
+      return;
+    }
     if (trimmed.startsWith('Scenario:') || trimmed.startsWith('Scenario Outline:')) {
       if (!currentFeature) return;
+      const tagSnapshot = [...new Set(pendingScenarioTags)];
+      pendingScenarioTags = [];
       currentScenario = {
         name: trimmed.replace('Scenario:', '').replace('Scenario Outline:', '').trim(),
         steps: [],
+        ...(tagSnapshot.length ? { tags: tagSnapshot } : {}),
       };
       currentFeature.scenarios.push(currentScenario);
       lastStep = null;
@@ -140,6 +166,10 @@ export function serializeGherkin(features: GherkinFeature[]): string {
     const scenarios = (feature && feature.scenarios) || [];
     for (const sc of scenarios) {
       lines.push('');
+      const tgs = ((sc && sc.tags) || []).filter((x) => typeof x === 'string' && /^@[^\s]+$/.test(x.trim()));
+      if (tgs.length) {
+        lines.push(`${SCENARIO_INDENT}${tgs.join(' ')}`);
+      }
       lines.push(`${SCENARIO_INDENT}Scenario: ${(sc && sc.name) || ''}`);
       const stepBody = serializeStepsToGherkin((sc && sc.steps) || []);
       if (stepBody) {
@@ -155,7 +185,12 @@ export function serializeGherkin(features: GherkinFeature[]): string {
 
 /** Display-only: one scenario plus indented steps (no Feature wrapper). */
 export function formatScenarioFragmentDisplay(scenario: GherkinScenario): string {
-  const lines: string[] = [`Scenario: ${((scenario && scenario.name) || '').trim()}`];
+  const lines: string[] = [];
+  const tgs = ((scenario && scenario.tags) || []).filter((x) => typeof x === 'string' && /^@[^\s]+$/.test(x.trim()));
+  if (tgs.length) {
+    lines.push(tgs.join(' '));
+  }
+  lines.push(`Scenario: ${((scenario && scenario.name) || '').trim()}`);
   for (const step of (scenario && scenario.steps) || []) {
     lines.push(`${STEP_INDENT}${(step.text || '').trimEnd()}`);
     if (step.table && step.table.length > 0) {

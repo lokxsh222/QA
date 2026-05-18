@@ -225,3 +225,83 @@ export function buildScenarioStatusMapFromReport(featureList: unknown[]) {
   }
   return map;
 }
+
+/** Deep-ish clone sufficient for Mutating Behave JSON (plain data only). */
+function cloneBehaveJson(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  try {
+    return JSON.parse(JSON.stringify(value)) as unknown;
+  } catch {
+    return value;
+  }
+}
+
+function mutateFeatureListForScenarioPatch(features: unknown[], patchByKey: Map<string, unknown>): void {
+  for (const feature of features) {
+    const f = feature as {
+      location?: string;
+      elements?: Record<string, unknown>[];
+    };
+    const basename = basenameFromBehaveLocation(f.location);
+    if (!basename) continue;
+    const elements = f.elements;
+    if (!Array.isArray(elements)) continue;
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements[i];
+      if (!el || typeof el !== 'object') continue;
+      if (!isScenarioElement(el)) continue;
+      const name = (el as { name?: string }).name;
+      if (!name) continue;
+      const replacement = patchByKey.get(behaveScenarioReportKey(basename, name));
+      if (replacement !== undefined) {
+        elements[i] = cloneBehaveJson(replacement) as Record<string, unknown>;
+      }
+    }
+  }
+}
+
+/**
+ * Overlay scenario outcomes from a partial Behave rerun onto a full-report snapshot.
+ * Keys scenarios by `(feature_file_basename)\\0scenario_name` — same as `-n` name matching scope.
+ *
+ * Duplicate scenario titles across different `.feature` files collide on key; Behave `-n` has the same limitation.
+ */
+export function applyBehaveReportScenarioPatch(baseReport: unknown, patchReport: unknown): unknown {
+  const patchFeatures = getBehaveFeatureList(patchReport);
+  const patchByKey = new Map<string, unknown>();
+
+  for (const feature of patchFeatures) {
+    const f = feature as { location?: string; elements?: unknown[] };
+    const basename = basenameFromBehaveLocation(f.location);
+    if (!basename) continue;
+    for (const el of f.elements || []) {
+      if (!el || typeof el !== 'object') continue;
+      if (!isScenarioElement(el)) continue;
+      const name = (el as { name?: string }).name;
+      if (!name) continue;
+      patchByKey.set(behaveScenarioReportKey(basename, name), el);
+    }
+  }
+
+  if (patchByKey.size === 0) {
+    return baseReport == null ? patchReport : cloneBehaveJson(baseReport);
+  }
+
+  if (baseReport == null) {
+    return cloneBehaveJson(patchReport);
+  }
+
+  const baseClone = cloneBehaveJson(baseReport);
+
+  if (Array.isArray(baseClone)) {
+    mutateFeatureListForScenarioPatch(baseClone, patchByKey);
+    return baseClone;
+  }
+
+  if (typeof baseClone === 'object' && baseClone !== null && Array.isArray((baseClone as { features?: unknown[] }).features)) {
+    mutateFeatureListForScenarioPatch((baseClone as { features: unknown[] }).features, patchByKey);
+    return baseClone;
+  }
+
+  return baseClone;
+}

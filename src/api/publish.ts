@@ -35,16 +35,20 @@ export async function publishFailedBugsToJira(opts: {
   sessionId: string;
   storyKey: string;
   accessToken: string | null;
+  /** Client-side merged Behave JSON — required when disk report.json is stale (e.g. after partial retries). */
+  behaveReport?: unknown;
 }): Promise<PublishFailedBugsResult> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (opts.accessToken) headers.Authorization = `Bearer ${opts.accessToken}`;
+  const body: Record<string, unknown> = {
+    session_id: opts.sessionId,
+    story_key: opts.storyKey,
+  };
+  if (opts.behaveReport != null) body.behave_report = opts.behaveReport;
   const resp = await fetch(apiUrl('/api/jira/publish-failed-bugs'), {
     method: 'POST',
     headers,
-    body: JSON.stringify({
-      session_id: opts.sessionId,
-      story_key: opts.storyKey,
-    }),
+    body: JSON.stringify(body),
   });
   const data = (await resp.json().catch(() => ({}))) as PublishFailedBugsResult & {
     error?: string;
