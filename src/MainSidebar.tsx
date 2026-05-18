@@ -77,7 +77,7 @@ export function MainSidebar({ currentRoute, onNavigate, onLogout }: MainSidebarP
     } catch {}
   }, [collapsed]);
 
-  const profileImage = useUserStore((s) => s.profileImageDataUrl);
+  const profileImage = useUserStore((s) => s.profileImageSrc);
   const firstName = useUserStore((s) => s.firstName);
   const lastName = useUserStore((s) => s.lastName);
   const displayName = useUserStore((s) => s.displayName);
@@ -179,7 +179,13 @@ export function MainSidebar({ currentRoute, onNavigate, onLogout }: MainSidebarP
           aria-label="Open settings"
         >
           {profileImage ? (
-            <img src={profileImage} alt="" className="h-full w-full object-cover" />
+            <img
+              src={profileImage}
+              alt=""
+              className="h-full w-full object-cover"
+              referrerPolicy="no-referrer"
+              onError={() => useUserStore.getState().setProfileImageSrc(null)}
+            />
           ) : (
             initials
           )}

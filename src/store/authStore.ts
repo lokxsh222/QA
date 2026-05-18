@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { fetchHealth } from '@/api/health';
 import { clearJiraGateSkipped } from '@/lib/jiraGate';
+import { useUserStore } from '@/store/userStore';
 
 export interface LoginResult {
   ok: boolean;
@@ -45,6 +46,7 @@ export const useAuthStore = create<AuthState>()(
       },
       logout: () => {
         clearJiraGateSkipped();
+        useUserStore.getState().resetProfile();
         set({ isAuthenticated: false });
       },
     }),

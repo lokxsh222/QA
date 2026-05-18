@@ -623,7 +623,7 @@ export function ExecuteWorkflowView({
 
       <div
         ref={workflowContentRef}
-        className="min-w-0 overflow-x-hidden px-4 sm:px-6 lg:px-8 py-6 max-w-[1200px] w-full mx-auto space-y-8 animate-in fade-in duration-300"
+        className="min-w-0 overflow-x-visible overflow-y-visible px-4 sm:px-6 lg:px-8 py-6 max-w-[1200px] w-full mx-auto space-y-8 animate-in fade-in duration-300"
       >
         <div>
           <h2 className="text-2xl font-bold tracking-tight text-foreground">Execute Workflow</h2>

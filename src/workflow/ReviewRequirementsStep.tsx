@@ -130,32 +130,32 @@ function ReadinessHintPanel({
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => e.stopPropagation()}
     >
-      <Badge variant="readiness" className="cursor-help tabular-nums">
+      <Badge variant="readiness" className="cursor-help tabular-nums whitespace-nowrap">
         {item.readinessPct}% Ready
       </Badge>
       {hover && (
         <div
-          className="absolute left-0 top-full z-[60] pt-1.5 animate-in fade-in-0 zoom-in-95 duration-150"
+          className="absolute right-0 top-full z-[60] flex justify-end pt-1.5 animate-in fade-in-0 zoom-in-95 duration-150"
           role="tooltip"
         >
           <div
             className={cn(
-              'w-[min(19rem,calc(100vw-2rem))] rounded-lg border shadow-xl space-y-3 p-3.5',
-              'border-border/80 bg-popover text-popover-foreground'
+              'w-[min(19rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] rounded-lg border shadow-xl space-y-3 p-3.5',
+              'border-border/80 bg-popover text-popover-foreground whitespace-normal break-words'
             )}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold text-foreground">
+            <div className="min-w-0 space-y-1.5">
+              <p className="text-xs font-semibold text-foreground break-words">
                 {meetsBar ? 'Eligible for test drafting' : 'May block reliable tests'}
               </p>
-              <p className="text-xs text-muted-foreground leading-relaxed">
+              <p className="text-xs text-muted-foreground leading-relaxed break-words">
                 {meetsBar
                   ? `Score ${item.readinessPct}% meets the ${READY_FOR_TESTS_PCT}% bar. You can still refine the story or leave a Jira note for the team.`
                   : `Score ${item.readinessPct}% is below ${READY_FOR_TESTS_PCT}%. Generated or executed tests risk gaps until requirements are clarified.`}
               </p>
               {gaps.length > 0 && (
-                <ul className="text-xs text-muted-foreground space-y-1 list-disc pl-4 pt-1">
+                <ul className="min-w-0 text-xs text-muted-foreground space-y-1 list-disc pl-4 pt-1 break-words">
                   {gaps.map((g) => (
                     <li key={g}>{g}</li>
                   ))}
@@ -420,7 +420,7 @@ export function ReviewRequirementsStep({
             >
               <CollapsibleTrigger
                 className={cn(
-                  'flex w-full items-start gap-3 px-4 py-4 text-left sm:px-5 sm:py-4',
+                  'flex w-full items-start gap-3 overflow-visible px-4 py-4 text-left sm:px-5 sm:py-4',
                   'hover:bg-muted/30 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#d4a574]/50'
                 )}
               >
@@ -428,13 +428,13 @@ export function ReviewRequirementsStep({
                   <p className="min-w-0 flex-1 font-semibold text-foreground leading-snug break-words hyphens-auto">
                     {entry.key}: {entry.title}
                   </p>
-                  <div className="flex shrink-0 items-center gap-2 whitespace-nowrap self-start">
+                  <div className="flex shrink-0 items-center gap-2 self-start">
                     <ReadinessHintPanel
                       item={entry}
                       jiraCommentsEnabled={hadJiraFetch}
                       onJiraCommentClick={() => openJiraCommentDialog(entry.key)}
                     />
-                    <span className="text-xs text-muted-foreground tabular-nums">
+                    <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
                       {entry.acCount} AC{entry.acCount === 1 ? '' : 's'}
                     </span>
                   </div>

@@ -11,6 +11,8 @@ import { ExecuteWorkflowView } from './ExecuteWorkflowView';
 import { useWizardStore } from '@/store/wizardStore';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { useAuthStore } from '@/store/authStore';
+import { useUserStore } from '@/store/userStore';
+import { fetchJiraMyself, fetchJiraProfileAvatarBlobUrl } from '@/api/jiraUser';
 import type { Project } from '@shared/schema';
 import SettingsPage from '@/pages/SettingsPage';
 import { upsertProjectRegistry } from '@/lib/projectRegistry';
@@ -74,6 +76,7 @@ export function RootLayout() {
   const [location, navigate] = useLocation();
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const hasHydrated = useAuthStore((s) => s.hasHydrated);
+  const jiraAccessToken = useOrchestrationStore((s) => s.jiraAccessToken);
   const { route: currentRoute, projectId: urlProjectId } = useCurrentRoute();
   const [backendWarn, setBackendWarn] = useState(false);
 
@@ -81,6 +84,30 @@ export function RootLayout() {
     useOrchestrationStore.getState().hydrateJiraTokenFromUrl();
     useOrchestrationStore.getState().stripTokenFromUrl();
   }, []);
+
+  /** After OAuth redirect the user store resets; reload Jira display name + avatar (BFF proxy + blob URL). */
+  useEffect(() => {
+    if (!hasHydrated || !isAuthenticated || !jiraAccessToken) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const me = await fetchJiraMyself(jiraAccessToken);
+        if (cancelled) return;
+        useUserStore.getState().applyJiraMyself(me);
+        const blobUrl = await fetchJiraProfileAvatarBlobUrl(jiraAccessToken);
+        if (cancelled) {
+          if (blobUrl?.startsWith('blob:')) URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        useUserStore.getState().setProfileImageSrc(blobUrl);
+      } catch {
+        /* keep name from applyLoginEmail on password login, or empty */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hasHydrated, isAuthenticated, jiraAccessToken]);
 
   useEffect(() => {
     const id = window.setTimeout(() => {

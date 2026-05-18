@@ -65,7 +65,7 @@ export function WelcomeHeaderBar({ onQuickNew, rootClassName }: WelcomeHeaderBar
   const displayName = useUserStore((s) => s.displayName);
   const firstName = useUserStore((s) => s.firstName);
   const lastName = useUserStore((s) => s.lastName);
-  const profileImage = useUserStore((s) => s.profileImageDataUrl);
+  const profileImage = useUserStore((s) => s.profileImageSrc);
 
   const initials = useMemo(
     () => avatarInitials(firstName, lastName, displayName),
@@ -144,7 +144,13 @@ export function WelcomeHeaderBar({ onQuickNew, rootClassName }: WelcomeHeaderBar
               aria-label="Account menu"
             >
               {profileImage ? (
-                <img src={profileImage} alt="" className="h-full w-full rounded-full object-cover" />
+                <img
+                  src={profileImage}
+                  alt=""
+                  className="h-full w-full rounded-full object-cover"
+                  referrerPolicy="no-referrer"
+                  onError={() => useUserStore.getState().setProfileImageSrc(null)}
+                />
               ) : (
                 <span className="leading-none">{initials}</span>
               )}
