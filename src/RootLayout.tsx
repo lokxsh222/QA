@@ -79,6 +79,8 @@ export function RootLayout() {
   const jiraAccessToken = useOrchestrationStore((s) => s.jiraAccessToken);
   const { route: currentRoute, projectId: urlProjectId } = useCurrentRoute();
   const [backendWarn, setBackendWarn] = useState(false);
+  const generateStatus = useOrchestrationStore((s) => s.generateStatus);
+  const shellNavLocked = currentRoute === 'execute-workflow' && generateStatus?.type === 'loading';
 
   useEffect(() => {
     useOrchestrationStore.getState().hydrateJiraTokenFromUrl();
@@ -170,6 +172,7 @@ export function RootLayout() {
   }
 
   const handleNavigate = (route: NavRoute) => {
+    if (shellNavLocked) return;
     if (route === 'execute-workflow') {
       // Sidebar "Execute Workflow" click: resume existing project if any
       const pid = useWizardStore.getState().projectId;
@@ -223,7 +226,12 @@ export function RootLayout() {
 
   return (
     <div className="flex h-screen w-screen min-w-0 overflow-hidden bg-background text-foreground">
-      <MainSidebar currentRoute={currentRoute} onNavigate={handleNavigate} onLogout={logout} />
+      <MainSidebar
+        currentRoute={currentRoute}
+        onNavigate={handleNavigate}
+        onLogout={logout}
+        navLocked={shellNavLocked}
+      />
       <main className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden relative">
         {backendWarn ? (
           <div

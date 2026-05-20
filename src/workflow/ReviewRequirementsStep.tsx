@@ -253,21 +253,6 @@ function StoryBody({ item }: { item: StoryRequirement }) {
     <div className="space-y-6 px-4 pb-4 pt-0 sm:px-5">
       <p className="text-sm font-normal text-foreground leading-relaxed">{item.narrative}</p>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4 rounded-xl border border-border/60 bg-card p-4 shadow-sm">
-        <div>
-          <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">As a</p>
-          <p className="text-sm text-foreground">{item.asA}</p>
-        </div>
-        <div>
-          <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">I want</p>
-          <p className="text-sm text-foreground">{item.iWant}</p>
-        </div>
-        <div>
-          <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">So that</p>
-          <p className="text-sm text-foreground">{item.soThat}</p>
-        </div>
-      </div>
-
       <div className="space-y-3">
         <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Acceptance criteria</p>
         {item.acceptanceCriteria.length === 0 ? (

@@ -54,12 +54,14 @@ export interface WelcomeHeaderBarProps {
   /** Quick-create — wired from sidebar / dashboard (+ icon). */
   onQuickNew?: () => void;
   rootClassName?: string;
+  /** When true, header actions that navigate or start a new project are disabled. */
+  interactionLocked?: boolean;
 }
 
 /**
  * Shared top welcome strip: notifications, new shortcut, theme, avatar.
  */
-export function WelcomeHeaderBar({ onQuickNew, rootClassName }: WelcomeHeaderBarProps) {
+export function WelcomeHeaderBar({ onQuickNew, rootClassName, interactionLocked }: WelcomeHeaderBarProps) {
   const [, navigate] = useLocation();
   const logout = useAuthStore((s) => s.logout);
   const displayName = useUserStore((s) => s.displayName);
@@ -71,6 +73,8 @@ export function WelcomeHeaderBar({ onQuickNew, rootClassName }: WelcomeHeaderBar
     () => avatarInitials(firstName, lastName, displayName),
     [firstName, lastName, displayName]
   );
+
+  const lockTitle = 'Finish the current operation before leaving this page.';
 
   const iconBtn =
     'h-9 w-9 shrink-0 text-muted-foreground hover:text-foreground p-0 [&_svg]:h-5 [&_svg]:w-5';
@@ -91,7 +95,15 @@ export function WelcomeHeaderBar({ onQuickNew, rootClassName }: WelcomeHeaderBar
       <div className="flex shrink-0 flex-row flex-nowrap items-center gap-2">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size="icon" className={iconBtn} aria-label="Notifications">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className={iconBtn}
+              aria-label="Notifications"
+              disabled={interactionLocked}
+              title={interactionLocked ? lockTitle : undefined}
+            >
               <Bell strokeWidth={2} />
             </Button>
           </DropdownMenuTrigger>
@@ -123,13 +135,14 @@ export function WelcomeHeaderBar({ onQuickNew, rootClassName }: WelcomeHeaderBar
           size="icon"
           className={iconBtn}
           aria-label="New project"
-          disabled={!onQuickNew}
+          disabled={interactionLocked || !onQuickNew}
+          title={interactionLocked ? lockTitle : undefined}
           onClick={() => onQuickNew?.()}
         >
           <Plus strokeWidth={2} />
         </Button>
 
-        <ThemeToggle />
+        <ThemeToggle disabled={interactionLocked} />
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -142,6 +155,8 @@ export function WelcomeHeaderBar({ onQuickNew, rootClassName }: WelcomeHeaderBar
                 'bg-muted text-xs font-bold text-foreground hover:bg-muted/90 hover:text-foreground'
               )}
               aria-label="Account menu"
+              disabled={interactionLocked}
+              title={interactionLocked ? lockTitle : undefined}
             >
               {profileImage ? (
                 <img

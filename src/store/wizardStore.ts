@@ -10,7 +10,6 @@ interface ProjectSetup {
 
 /** Step 1 — Execution Setup form */
 export interface ExecutionSetupForm {
-  environment: string;
   applicationType: string;
   projectId: string;
   browser: string;
@@ -48,7 +47,6 @@ const emptySetup = (): ProjectSetup => ({
 });
 
 const defaultExecutionSetup = (): ExecutionSetupForm => ({
-  environment: 'QA',
   applicationType: 'Web App',
   projectId: '',
   browser: 'Chromium',

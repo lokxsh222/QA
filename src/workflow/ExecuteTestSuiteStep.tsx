@@ -1310,32 +1310,31 @@ export function ExecuteTestSuiteStep({
       </div>
 
       {publishPhase !== 'success' && (
-        <>
-          <div className="flex flex-col gap-3 sm:justify-start">
-            <div className="flex justify-center sm:justify-start">
-              <Button
-                type="button"
-                className={cn('gap-2 h-11 px-8 rounded-xl font-semibold shadow-sm', ACCENT_BTN)}
-                disabled={
-                  !executionComplete ||
-                  retryExecuting ||
-                  publishPhase === 'publishing' ||
-                  !hasFailures ||
-                  !(resolvedRunStoryId || '').trim()
-                }
-                title={
-                  !executionComplete
-                    ? 'Finish execution first'
-                    : retryExecuting
-                      ? 'Wait for queued scenario retries to finish'
-                      : !hasFailures
+        <div className="flex flex-col gap-3 sm:justify-start">
+          <div className="flex justify-center sm:justify-start">
+            <Button
+              type="button"
+              className={cn('gap-2 h-11 px-8 rounded-xl font-semibold shadow-sm', ACCENT_BTN)}
+              disabled={
+                !executionComplete ||
+                retryExecuting ||
+                publishPhase === 'publishing' ||
+                !hasFailures ||
+                !(resolvedRunStoryId || '').trim()
+              }
+              title={
+                !executionComplete
+                  ? 'Finish execution first'
+                  : retryExecuting
+                    ? 'Wait for queued scenario retries to finish'
+                    : !hasFailures
                       ? 'No failed scenarios in the Behave report'
                       : !(resolvedRunStoryId || '').trim()
                         ? 'Set a user story (primary Jira key or completed generation) first'
                         : undefined
-                }
-                onClick={() => void handlePublishBugs()}
-              >
+              }
+              onClick={() => void handlePublishBugs()}
+            >
               {publishPhase === 'publishing' ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
@@ -1348,40 +1347,13 @@ export function ExecuteTestSuiteStep({
                 </>
               )}
             </Button>
-            </div>
-            {publishError ? (
-              <p className="text-sm text-destructive leading-relaxed max-w-xl" role="alert">
-                {publishError}
-              </p>
-            ) : null}
           </div>
-
-          <div className="rounded-xl border border-border/60 bg-card/60 dark:bg-black/25 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1 min-w-0">
-              <p className="text-sm font-semibold text-foreground">Excel mapping</p>
-              <p className="text-xs text-muted-foreground leading-relaxed">
-                Test case IDs ↔ Jira issue keys for bulk attach (CSV).
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2 shrink-0">
-              {featureZipHref && executionComplete ? (
-                <Button type="button" variant="outline" className="border-border/80 dark:bg-black/20" asChild>
-                  <a href={featureZipHref} rel="noopener noreferrer">
-                    Download features (zip)
-                  </a>
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                variant="outline"
-                className="border-border/80 dark:bg-black/20"
-                onClick={downloadExcelMapping}
-              >
-                Download Excel mapping
-              </Button>
-            </div>
-          </div>
-        </>
+          {publishError ? (
+            <p className="text-sm text-destructive leading-relaxed max-w-xl" role="alert">
+              {publishError}
+            </p>
+          ) : null}
+        </div>
       )}
 
       {publishPhase === 'success' && (
@@ -1458,13 +1430,56 @@ export function ExecuteTestSuiteStep({
               </Dialog>
             </>
           ) : null}
+        </div>
+      )}
+
+      {executionComplete ? (
+        <>
+          <div className="rounded-xl border border-border/60 bg-card/60 dark:bg-black/25 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <p className="text-sm font-semibold text-foreground">Excel mapping</p>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Test case IDs ↔ Jira issue keys for bulk attach (CSV).
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2 shrink-0">
+              {featureZipHref ? (
+                <Button type="button" variant="outline" className="border-border/80 dark:bg-black/20" asChild>
+                  <a href={featureZipHref} rel="noopener noreferrer">
+                    Download features (zip)
+                  </a>
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                className="border-border/80 dark:bg-black/20"
+                onClick={downloadExcelMapping}
+              >
+                Download Excel mapping
+              </Button>
+            </div>
+          </div>
+
           <div className="flex justify-center pt-2">
-            <Button type="button" className={cn('min-w-[10rem] px-8 rounded-xl', ACCENT_BTN)} onClick={onContinueToRetest}>
+            <Button
+              type="button"
+              className={cn('min-w-[10rem] px-8 rounded-xl', ACCENT_BTN)}
+              disabled={retryExecuting || publishPhase === 'publishing'}
+              title={
+                publishPhase === 'publishing'
+                  ? 'Wait for publish to finish'
+                  : retryExecuting
+                    ? 'Wait for queued scenario retries to finish'
+                    : undefined
+              }
+              onClick={onContinueToRetest}
+            >
               Continue
             </Button>
           </div>
-        </div>
-      )}
+        </>
+      ) : null}
 
       <footer className="flex justify-start border-t border-border/60 pt-6 dark:border-border">
         <Button

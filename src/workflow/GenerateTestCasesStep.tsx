@@ -36,6 +36,7 @@ import {
 import { putFeatureFile } from '@/api/features';
 import type { JiraStoryRow } from '@/api/jiraBrowse';
 import { userStoryDisplayFromJiraRow } from '@/lib/jiraRequirementAdapters';
+import { governanceTargetStoryId } from '@/lib/storyKeysEligible';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { useWizardStore } from '@/store/wizardStore';
 import { runParallelStoryOrchestration } from '@/workflow/runParallelOrchestration';
@@ -245,7 +246,7 @@ function bulkHierarchyToEpicGenNodes(hierarchy: unknown[]): EpicGenNode[] {
   });
 }
 
-/** Overlay As a / I want / So that (+ title & narrative) from Jira rows matched by story key. */
+/** Overlay user-story narrative (and parsed triple fields on nodes) from Jira rows matched by story key. */
 function mergeJiraUserStoryIntoEpicNodes(epics: EpicGenNode[], jiraRows: JiraStoryRow[]): EpicGenNode[] {
   const byKey = new Map(jiraRows.map((s) => [s.key, s]));
   return epics.map((e) => ({
@@ -482,6 +483,13 @@ export function GenerateTestCasesStep({
 
   const showResultsPanel = displayEpics.length > 0 || jiraStories.length === 0;
   const isGenerating = generateStatus?.type === 'loading';
+  const governanceStoryId = useMemo(() => governanceTargetStoryId(bulkHierarchy), [bulkHierarchy]);
+  const canRunGovernance = Boolean(governanceStoryId) && !isGenerating;
+  const governanceButtonTitle = isGenerating
+    ? 'Wait for the current operation to finish.'
+    : !governanceStoryId
+      ? 'Generate test cases first so a story with feature output is available.'
+      : undefined;
 
   const [openEpics, setOpenEpics] = useState<Set<string>>(() => new Set());
   const [openStories, setOpenStories] = useState<Set<string>>(() => new Set());
@@ -720,12 +728,20 @@ export function GenerateTestCasesStep({
               type="button"
               variant="outline"
               className="border-border/80 bg-background hover:bg-muted dark:bg-black/30 px-4"
+              disabled={isGenerating}
+              title={isGenerating ? 'Wait for the current operation to finish.' : undefined}
               onClick={handleReturnToSetup}
             >
               Change URL or story
             </Button>
           ) : null}
-          <Button type="button" className={cn('shrink-0 gap-1.5 px-5', ACCENT_BTN)} onClick={onRunGovernance}>
+          <Button
+            type="button"
+            className={cn('shrink-0 gap-1.5 px-5', ACCENT_BTN)}
+            disabled={!canRunGovernance}
+            title={governanceButtonTitle}
+            onClick={onRunGovernance}
+          >
             Run QA Governance
             <ChevronRight className="h-4 w-4" aria-hidden />
           </Button>
@@ -767,6 +783,7 @@ export function GenerateTestCasesStep({
               placeholder="https://api.example.com"
               value={endpointDraft}
               onChange={(e) => setEndpointDraft(e.target.value)}
+              disabled={isGenerating}
               className="border-border/80 bg-background dark:bg-black/20"
             />
             <p className="text-[11px] text-muted-foreground leading-relaxed">
@@ -783,6 +800,7 @@ export function GenerateTestCasesStep({
                   variant="ghost"
                   size="sm"
                   className="h-7 px-2 text-[11px]"
+                  disabled={isGenerating}
                   onClick={() => setSelectedStoryKeys(new Set(jiraStories.map((s) => s.key)))}
                 >
                   Select all
@@ -792,6 +810,7 @@ export function GenerateTestCasesStep({
                   variant="ghost"
                   size="sm"
                   className="h-7 px-2 text-[11px]"
+                  disabled={isGenerating}
                   onClick={() => setSelectedStoryKeys(new Set())}
                 >
                   Clear
@@ -816,12 +835,15 @@ export function GenerateTestCasesStep({
                   <label
                     key={s.key}
                     className={cn(
-                      'flex cursor-pointer items-start gap-3 rounded-md px-2 py-2',
-                      'hover:bg-muted/40 dark:hover:bg-white/5'
+                      'flex items-start gap-3 rounded-md px-2 py-2',
+                      isGenerating
+                        ? 'cursor-not-allowed opacity-60'
+                        : 'cursor-pointer hover:bg-muted/40 dark:hover:bg-white/5'
                     )}
                   >
                     <Checkbox
                       checked={checked}
+                      disabled={isGenerating}
                       onCheckedChange={(v) => {
                         setSelectedStoryKeys((prev) => {
                           const next = new Set(prev);
@@ -987,27 +1009,6 @@ export function GenerateTestCasesStep({
                                   {story.narrative}
                                 </p>
                               )}
-
-                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4 rounded-xl bg-card/90 p-4 shadow-sm">
-                                <div>
-                                  <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">
-                                    As a
-                                  </p>
-                                  <p className="text-sm text-foreground leading-relaxed">{story.asA}</p>
-                                </div>
-                                <div>
-                                  <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">
-                                    I want
-                                  </p>
-                                  <p className="text-sm text-foreground leading-relaxed">{story.iWant}</p>
-                                </div>
-                                <div>
-                                  <p className="text-[10px] font-bold uppercase tracking-wider text-foreground mb-1.5">
-                                    So that
-                                  </p>
-                                  <p className="text-sm text-foreground leading-relaxed">{story.soThat}</p>
-                                </div>
-                              </div>
 
                               <div
                                 className={cn(
@@ -1178,6 +1179,8 @@ export function GenerateTestCasesStep({
           type="button"
           variant="outline"
           className="border-border/80 bg-background hover:bg-muted dark:bg-black/30 px-6"
+          disabled={isGenerating}
+          title={isGenerating ? 'Wait for the current operation to finish.' : undefined}
           onClick={onBack}
         >
           Back

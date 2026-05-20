@@ -43,7 +43,6 @@ function scrollMainToTopForWorkflow(el: HTMLElement | null) {
 const ACCENT_BTN =
   'bg-[#d4a574] text-[#1a1a1a] hover:bg-[#c49a6c] dark:bg-[#d4a574] dark:text-[#1a1a1a] font-semibold';
 
-const ENVIRONMENT_OPTIONS = ['QA', 'Staging', 'Production'] as const;
 const APPLICATION_TYPE_OPTIONS = ['Web App', 'Mobile App', 'API'] as const;
 const BROWSER_OPTIONS = ['Chromium', 'Firefox', 'WebKit'] as const;
 
@@ -60,9 +59,12 @@ const FALLBACK_FEATURE_OPTIONS = [
 function WorkflowStepper({
   currentStep,
   onGoToStep,
+  navigationLocked,
 }: {
   currentStep: number;
   onGoToStep?: (stepIndex: number) => void;
+  /** When true, completed steps are not clickable (e.g. during orchestration loading). */
+  navigationLocked?: boolean;
 }) {
   const progressPct = (currentStep / WORKFLOW_STEP_COUNT) * 100;
 
@@ -74,7 +76,7 @@ function WorkflowStepper({
             const n = i + 1;
             const done = n < currentStep;
             const active = n === currentStep;
-            const canGoBackTo = done && !!onGoToStep;
+            const canGoBackTo = done && !!onGoToStep && !navigationLocked;
 
             return (
               <div key={label} className="flex flex-1 flex-col items-center gap-2 min-w-[68px] max-w-[100px]">
@@ -187,26 +189,7 @@ function ExecutionSetupStep({
         </header>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-6">
-          <div className="space-y-2">
-            <label className="text-sm font-medium text-muted-foreground">Environment</label>
-            <Select
-              value={executionSetup.environment}
-              onValueChange={(v) => updateExecutionSetup({ environment: v })}
-            >
-              <SelectTrigger className="border-border/80 bg-background dark:bg-black/20">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {ENVIRONMENT_OPTIONS.map((opt) => (
-                  <SelectItem key={opt} value={opt}>
-                    {opt}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-2">
+          <div className="space-y-2 md:col-span-2">
             <label className="text-sm font-medium text-muted-foreground">Application Type</label>
             <Select
               value={executionSetup.applicationType}
@@ -381,6 +364,9 @@ export function ExecuteWorkflowView({
   const resetExecutionSetupDefaults = useWizardStore((s) => s.resetExecutionSetupDefaults);
   const resumeExistingProject = useWizardStore((s) => s.resumeExistingProject);
   const workflowContentRef = useRef<HTMLDivElement>(null);
+
+  const generateStatus = useOrchestrationStore((s) => s.generateStatus);
+  const navigationLocked = generateStatus?.type === 'loading';
 
   const token = useOrchestrationStore((s) => s.jiraAccessToken);
   const jiraEpicOptions = useOrchestrationStore((s) => s.jiraEpicOptions);
@@ -619,7 +605,11 @@ export function ExecuteWorkflowView({
 
   return (
     <div className="flex flex-col min-h-full min-w-0 bg-background text-foreground">
-      <WelcomeHeaderBar onQuickNew={onQuickNew} rootClassName="shrink-0" />
+      <WelcomeHeaderBar
+        onQuickNew={onQuickNew}
+        rootClassName="shrink-0"
+        interactionLocked={navigationLocked}
+      />
 
       <div
         ref={workflowContentRef}
@@ -632,7 +622,11 @@ export function ExecuteWorkflowView({
           )}
         </div>
 
-        <WorkflowStepper currentStep={workflowStep} onGoToStep={(n) => setWorkflowStep(n)} />
+        <WorkflowStepper
+          currentStep={workflowStep}
+          onGoToStep={(n) => setWorkflowStep(n)}
+          navigationLocked={navigationLocked}
+        />
 
         {workflowStep === 1 ? (
           <ExecutionSetupStep

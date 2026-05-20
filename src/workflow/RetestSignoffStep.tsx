@@ -1675,15 +1675,35 @@ export function RetestSignoffStep({
 
         <Card className={cn('border-border/60 shadow-sm', 'dark:border-border')}>
           <CardContent className="p-5 sm:p-6 space-y-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <h4 className="text-sm font-semibold text-foreground">Suggested sanity &amp; regression tests</h4>
-              <Badge variant="secondary" className="font-medium tabular-nums">
-                {sanitySelectedCount} selected
-              </Badge>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="space-y-1 min-w-0">
+                <h4 className="text-sm font-semibold text-foreground">Suggested sanity &amp; regression tests</h4>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Scenarios from generated Gherkin for the same user stories as above (deduplicated).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm shrink-0">
+                <Badge variant="secondary" className="font-medium tabular-nums">
+                  {sanitySelectedCount} selected
+                </Badge>
+                <button
+                  type="button"
+                  className="text-[#d4a574] hover:text-[#e8c088] font-medium underline-offset-4 hover:underline disabled:opacity-50"
+                  disabled={sanityItems.length === 0}
+                  onClick={() => setSelectedSanity(new Set(sanityItems.map((s) => s.id)))}
+                >
+                  Select all
+                </button>
+                <span className="text-muted-foreground">·</span>
+                <button
+                  type="button"
+                  className="text-muted-foreground hover:text-foreground font-medium underline-offset-4 hover:underline"
+                  onClick={() => setSelectedSanity(new Set())}
+                >
+                  Select none
+                </button>
+              </div>
             </div>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              Scenarios from generated Gherkin for the same user stories as above (deduplicated).
-            </p>
             {sanityItems.length === 0 ? (
               <p className="text-sm text-muted-foreground leading-relaxed">
                 No generated scenarios found. Complete <span className="text-foreground font-medium">Generate Test Cases</span>{' '}

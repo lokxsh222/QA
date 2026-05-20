@@ -28,6 +28,8 @@ interface MainSidebarProps {
   currentRoute: NavRoute;
   onNavigate: (route: NavRoute) => void;
   onLogout?: () => void;
+  /** When true, route changes and logout are blocked (e.g. workflow orchestration in progress). */
+  navLocked?: boolean;
 }
 
 const NAV_ITEMS: { id: NavRoute; label: string; icon: LucideIcon }[] = [
@@ -54,7 +56,7 @@ function avatarInitials(first: string, last: string, displayName: string): strin
   return (d.charAt(0) || 'U').toUpperCase();
 }
 
-export function MainSidebar({ currentRoute, onNavigate, onLogout }: MainSidebarProps) {
+export function MainSidebar({ currentRoute, onNavigate, onLogout, navLocked }: MainSidebarProps) {
   const { resolvedTheme } = useTheme();
   const [logoMounted, setLogoMounted] = useState(false);
   useEffect(() => {
@@ -85,6 +87,8 @@ export function MainSidebar({ currentRoute, onNavigate, onLogout }: MainSidebarP
     () => avatarInitials(firstName, lastName, displayName),
     [firstName, lastName, displayName]
   );
+
+  const lockTitle = 'Finish the current operation before navigating.';
 
   return (
     <div
@@ -133,17 +137,20 @@ export function MainSidebar({ currentRoute, onNavigate, onLogout }: MainSidebarP
             <button
               key={item.id}
               type="button"
-              title={collapsed ? item.label : undefined}
-              onClick={() => onNavigate(item.id)}
+              title={collapsed ? item.label : navLocked ? lockTitle : undefined}
+              disabled={navLocked}
+              onClick={() => !navLocked && onNavigate(item.id)}
               className={cn(
                 'flex items-center gap-3 py-3 w-full text-left text-sm font-medium transition-colors relative',
                 collapsed ? 'justify-center px-2' : 'px-5',
+                navLocked && 'opacity-50 cursor-not-allowed',
                 active
                   ? cn('font-semibold', navActive)
                   : cn(
                       'text-muted-foreground hover:bg-muted/50 hover:text-foreground dark:hover:bg-white/5',
                       navTextLight,
-                      'hover:text-[#0a0a0a] dark:hover:text-foreground'
+                      'hover:text-[#0a0a0a] dark:hover:text-foreground',
+                      navLocked && 'hover:bg-transparent hover:text-muted-foreground dark:hover:bg-transparent dark:hover:text-muted-foreground'
                     )
               )}
               aria-current={active ? 'page' : undefined}
@@ -170,11 +177,14 @@ export function MainSidebar({ currentRoute, onNavigate, onLogout }: MainSidebarP
       >
         <button
           type="button"
-          onClick={() => onNavigate('settings')}
+          disabled={navLocked}
+          title={navLocked ? lockTitle : undefined}
+          onClick={() => !navLocked && onNavigate('settings')}
           className={cn(
             'shrink-0 h-10 w-10 rounded-full border-2 border-border overflow-hidden',
             'bg-muted flex items-center justify-center text-xs font-semibold text-foreground',
-            'hover:ring-2 hover:ring-[#E8B867]/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8B867]/50 transition-shadow'
+            'hover:ring-2 hover:ring-[#E8B867]/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E8B867]/50 transition-shadow',
+            navLocked && 'opacity-50 cursor-not-allowed hover:ring-0'
           )}
           aria-label="Open settings"
         >
@@ -195,9 +205,12 @@ export function MainSidebar({ currentRoute, onNavigate, onLogout }: MainSidebarP
             type="button"
             className={cn(
               'flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-destructive transition-colors',
-              navTextLight
+              navTextLight,
+              navLocked && 'opacity-50 cursor-not-allowed hover:bg-transparent hover:text-muted-foreground'
             )}
-            onClick={() => onLogout?.()}
+            disabled={navLocked}
+            title={navLocked ? lockTitle : undefined}
+            onClick={() => !navLocked && onLogout?.()}
             aria-label="Log out"
           >
             <LogOut size={18} />
@@ -207,9 +220,12 @@ export function MainSidebar({ currentRoute, onNavigate, onLogout }: MainSidebarP
             type="button"
             className={cn(
               'flex flex-1 min-w-0 items-center gap-3 py-2 text-left text-sm font-medium text-muted-foreground hover:text-destructive transition-colors rounded-md px-2 -mx-2',
-              navTextLight
+              navTextLight,
+              navLocked && 'opacity-50 cursor-not-allowed hover:text-muted-foreground'
             )}
-            onClick={() => onLogout?.()}
+            disabled={navLocked}
+            title={navLocked ? lockTitle : undefined}
+            onClick={() => !navLocked && onLogout?.()}
           >
             <LogOut size={18} className="shrink-0" />
             <span className="truncate">Logout</span>
