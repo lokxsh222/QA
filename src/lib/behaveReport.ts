@@ -266,6 +266,43 @@ function mutateFeatureListForScenarioPatch(features: unknown[], patchByKey: Map<
  *
  * Duplicate scenario titles across different `.feature` files collide on key; Behave `-n` has the same limitation.
  */
+/**
+ * Merge two Behave JSON payloads by concatenating feature entries (sequential multi-story runs each overwrite the session report).
+ * Deduplicates by `feature.location` when both are present.
+ */
+export function mergeBehaveReportsConcatFeatures(prev: unknown | null, next: unknown | null): unknown {
+  const nextFeatures = getBehaveFeatureList(next ?? []);
+  if (prev == null) {
+    return next == null ? null : cloneBehaveJson(next);
+  }
+  if (nextFeatures.length === 0) {
+    return cloneBehaveJson(prev);
+  }
+
+  const prevFeatures = getBehaveFeatureList(prev);
+  const seenLoc = new Set<string>();
+  for (const f of prevFeatures) {
+    const loc = String((f as { location?: string }).location || '').trim();
+    if (loc) seenLoc.add(loc);
+  }
+
+  const merged: unknown[] = [...prevFeatures.map((x) => cloneBehaveJson(x)) as unknown[]];
+  for (const f of nextFeatures) {
+    const loc = String((f as { location?: string }).location || '').trim();
+    if (loc && seenLoc.has(loc)) continue;
+    if (loc) seenLoc.add(loc);
+    merged.push(cloneBehaveJson(f));
+  }
+
+  if (Array.isArray(prev)) {
+    return merged;
+  }
+  if (typeof prev === 'object' && prev !== null && Array.isArray((prev as { features?: unknown[] }).features)) {
+    return { ...cloneBehaveJson(prev) as Record<string, unknown>, features: merged };
+  }
+  return merged;
+}
+
 export function applyBehaveReportScenarioPatch(baseReport: unknown, patchReport: unknown): unknown {
   const patchFeatures = getBehaveFeatureList(patchReport);
   const patchByKey = new Map<string, unknown>();

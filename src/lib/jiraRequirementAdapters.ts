@@ -59,6 +59,61 @@ function stripTagsAndCollapseWhitespace(s: string): string {
     .trim();
 }
 
+function trimTrailingUrlJunk(segment: string): string {
+  return segment.replace(/[.,;:)\]}"'`\]]+$/u, '').trim();
+}
+
+/** Best-effort: pull http(s) URLs from flattened Jira prose (bare links + markdown `[x](url)`). Order matches reading order within the concatenated blob. */
+function candidateHttpUrlsFromCombinedText(htmlish: string): string[] {
+  const out: string[] = [];
+  const seenLower = new Set<string>();
+
+  const push = (u: string) => {
+    const t = trimTrailingUrlJunk(u);
+    const lk = t.toLowerCase();
+    if (!t || seenLower.has(lk)) return;
+    seenLower.add(lk);
+    out.push(t);
+  };
+
+  let m: RegExpExecArray | null;
+  const md = /\[[^\]]*?\]\(\s*(https?:\/\/[^)\s]+)\s*\)/gi;
+  while ((m = md.exec(htmlish))) push(m[1]);
+
+  const flat = stripTagsAndCollapseWhitespace(htmlish);
+  const bare = /\bhttps?:\/\/[^\s<"'`\]})]+/gi;
+  while ((m = bare.exec(flat))) push(m[0]);
+
+  return out;
+}
+
+function isAssignableHttpUrl(s: string): boolean {
+  try {
+    const u = new URL(trimTrailingUrlJunk(s));
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * First http(s) URL found in summary, description, or acceptance criteria (reading order within those fields combined).
+ * Use to pre-fill SUT/testing URL drafts when configuring generation.
+ */
+export function extractFirstHttpUrlFromJiraStory(row: JiraStoryRow): string | null {
+  const parts = [row.description, row.acceptance_criteria, row.summary]
+    .filter((x) => typeof x === 'string' && x.trim())
+    .map((x) => String(x));
+
+  const combined = parts.join('\n');
+  if (!combined.trim()) return null;
+
+  for (const cand of candidateHttpUrlsFromCombinedText(combined)) {
+    if (isAssignableHttpUrl(cand)) return trimTrailingUrlJunk(cand);
+  }
+  return null;
+}
+
 /**
  * Parse a classic user story from Jira description (plain or flattened HTML).
  * Stops "so that" at a trailing "Acceptance criteria" section when present.
