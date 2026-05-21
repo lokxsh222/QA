@@ -35,7 +35,7 @@ import {
 } from '@/lib/qaPipeline';
 import { putFeatureFile } from '@/api/features';
 import type { JiraStoryRow } from '@/api/jiraBrowse';
-import { userStoryDisplayFromJiraRow } from '@/lib/jiraRequirementAdapters';
+import { extractFirstHttpUrlFromJiraStory, userStoryDisplayFromJiraRow } from '@/lib/jiraRequirementAdapters';
 import { governanceTargetStoryId } from '@/lib/storyKeysEligible';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { useWizardStore } from '@/store/wizardStore';
@@ -420,8 +420,7 @@ export function GenerateTestCasesStep({
   const generateStatus = useOrchestrationStore((s) => s.generateStatus);
   const jiraStories = useOrchestrationStore((s) => s.jiraStories);
   const sessionId = useOrchestrationStore((s) => s.sessionId);
-  const storyTestUrls = useOrchestrationStore((s) => s.storyTestUrls);
-  const setApiBaseUrl = useOrchestrationStore((s) => s.setApiBaseUrl);
+  const setStoryTestUrls = useOrchestrationStore((s) => s.setStoryTestUrls);
   const setBulkHierarchy = useOrchestrationStore((s) => s.setBulkHierarchy);
   const setStats = useOrchestrationStore((s) => s.setStats);
   const setGenerateStatus = useOrchestrationStore((s) => s.setGenerateStatus);
@@ -442,7 +441,8 @@ export function GenerateTestCasesStep({
   const treeEpics = displayEpics;
 
   const [inSetup, setInSetup] = useState(() => useOrchestrationStore.getState().bulkHierarchy.length === 0);
-  const [endpointDraft, setEndpointDraft] = useState(() => useOrchestrationStore.getState().apiBaseUrl);
+  /** Per-issue SUT base URL drafts for setup; seeded from store / Jira prose when the story becomes selected */
+  const [storySutDraftByKey, setStorySutDraftByKey] = useState<Record<string, string>>({});
   const [selectedStoryKeys, setSelectedStoryKeys] = useState<Set<string>>(() => new Set());
   const [setupError, setSetupError] = useState<string | null>(null);
 
@@ -459,6 +459,24 @@ export function GenerateTestCasesStep({
       return next;
     });
   }, [jiraStories]);
+
+  useEffect(() => {
+    const byKey = new Map(jiraStories.map((row) => [row.key, row]));
+    const persisted = useOrchestrationStore.getState().storyTestUrls;
+    setStorySutDraftByKey((prev) => {
+      const next = { ...prev };
+      for (const key of selectedStoryKeys) {
+        if (key in next) continue;
+        const row = byKey.get(key);
+        const fromStore = persisted[key]?.trim() || '';
+        const fromStory = row ? extractFirstHttpUrlFromJiraStory(row) : null;
+        next[key] = fromStore || fromStory || '';
+      }
+      return next;
+    });
+  }, [selectedStoryKeys, jiraStories]);
+
+  const selectedStoriesOrdered = useMemo(() => jiraStories.filter((s) => selectedStoryKeys.has(s.key)), [jiraStories, selectedStoryKeys]);
 
   const genAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -573,7 +591,7 @@ export function GenerateTestCasesStep({
     setGenerateStatus(null);
     setInSetup(true);
     setSetupError(null);
-    setEndpointDraft(useOrchestrationStore.getState().apiBaseUrl);
+    setStorySutDraftByKey({});
     setSelectedStoryKeys(new Set());
     setScenarioManualUid(null);
     setScenarioAiUid(null);
@@ -581,15 +599,6 @@ export function GenerateTestCasesStep({
 
   const handleGenerate = useCallback(async () => {
     setSetupError(null);
-    const urlTrim = endpointDraft.trim();
-    if (!urlTrim) {
-      setSetupError('Enter the SUT endpoint URL (e.g. https://api.example.com).');
-      return;
-    }
-    if (!looksLikeHttpUrl(urlTrim)) {
-      setSetupError('URL must start with http:// or https:// and be valid.');
-      return;
-    }
     if (selectedStoryKeys.size === 0) {
       setSetupError('Select at least one user story from the list.');
       return;
@@ -600,7 +609,24 @@ export function GenerateTestCasesStep({
       return;
     }
 
-    setApiBaseUrl(urlTrim);
+    for (const s of stories) {
+      const urlTrim = (storySutDraftByKey[s.key] || '').trim();
+      if (!urlTrim) {
+        setSetupError(`Enter the SUT endpoint URL for ${s.key}.`);
+        return;
+      }
+      if (!looksLikeHttpUrl(urlTrim)) {
+        setSetupError(`URL for ${s.key} must start with http:// or https:// and be valid.`);
+        return;
+      }
+    }
+
+    const mergedUrls: Record<string, string> = { ...useOrchestrationStore.getState().storyTestUrls };
+    for (const s of stories) {
+      mergedUrls[s.key] = (storySutDraftByKey[s.key] || '').trim();
+    }
+    setStoryTestUrls(mergedUrls);
+
     genAbortRef.current?.abort();
     genAbortRef.current = new AbortController();
     const signal = genAbortRef.current.signal;
@@ -609,8 +635,8 @@ export function GenerateTestCasesStep({
       const { hierarchy, stats } = await runParallelStoryOrchestration({
         sessionId,
         stories,
-        storyTestUrls,
-        apiBaseUrl: urlTrim,
+        storyTestUrls: mergedUrls,
+        apiBaseUrl: '',
         signal,
       });
       setBulkHierarchy(hierarchy);
@@ -630,15 +656,14 @@ export function GenerateTestCasesStep({
       setSetupError(msg);
     }
   }, [
-    endpointDraft,
     jiraStories,
     selectedStoryKeys,
     sessionId,
-    setApiBaseUrl,
+    storySutDraftByKey,
     setBulkHierarchy,
     setPrimaryJiraIssueKey,
     setStats,
-    storyTestUrls,
+    setStoryTestUrls,
   ]);
 
   const openManualScenarioEdit = useCallback((acUid: string) => {
@@ -759,6 +784,7 @@ export function GenerateTestCasesStep({
       ) : null}
 
       {jiraStories.length > 0 && inSetup ? (
+        <>
         <div
           className={cn(
             'rounded-xl border border-border/60 dark:border-border shadow-sm',
@@ -768,27 +794,8 @@ export function GenerateTestCasesStep({
           <div className="space-y-1">
             <p className="text-sm font-semibold text-foreground">Generation setup</p>
             <p className="text-xs text-muted-foreground leading-relaxed">
-              Enter the system-under-test base URL and select one or more Jira user stories. Nothing runs until you
-              click Generate.
-            </p>
-          </div>
-          <div className="space-y-2">
-            <label htmlFor="gen-sut-url" className="text-xs font-medium text-muted-foreground">
-              SUT endpoint URL
-            </label>
-            <Input
-              id="gen-sut-url"
-              type="url"
-              autoComplete="url"
-              placeholder="https://api.example.com"
-              value={endpointDraft}
-              onChange={(e) => setEndpointDraft(e.target.value)}
-              disabled={isGenerating}
-              className="border-border/80 bg-background dark:bg-black/20"
-            />
-            <p className="text-[11px] text-muted-foreground leading-relaxed">
-              Used as the orchestration <span className="font-mono">api_base_url</span> when no per-story testing URL
-              is configured.
+              Select one or more Jira user stories, then enter a SUT base URL per story below when prompted. Nothing
+              runs until you click Generate.
             </p>
           </div>
           <div className="space-y-2">
@@ -865,26 +872,88 @@ export function GenerateTestCasesStep({
               })}
             </div>
           </div>
-          {setupError ? <p className="text-sm text-destructive">{setupError}</p> : null}
-          <Button
-            type="button"
-            className={cn('w-full sm:w-auto gap-2', ACCENT_BTN)}
-            disabled={isGenerating}
-            onClick={() => void handleGenerate()}
-          >
-            {isGenerating ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden />
-                Generating…
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-4 w-4 shrink-0" aria-hidden />
-                Generate test cases
-              </>
-            )}
-          </Button>
         </div>
+
+      {selectedStoriesOrdered.length > 0 ? (
+        <div className={cn('space-y-3 max-w-2xl')}>
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-foreground">SUT URLs for selected stories</p>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              If the story mentions an http(s) URL, it is pre-filled below; you can change it anytime. Stories without a
+              URL in the ticket start blank for manual entry.
+            </p>
+          </div>
+          <div className="space-y-3">
+            {selectedStoriesOrdered.map((s) => (
+              <div
+                key={s.key}
+                className={cn(
+                  'rounded-xl border border-border/60 dark:border-border shadow-sm',
+                  'bg-black/5 dark:bg-black/15 p-4 sm:p-5 space-y-3'
+                )}
+              >
+                <div className="space-y-0.5">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                    User story
+                  </p>
+                  <p className="text-sm text-foreground leading-snug">
+                    <span className="font-mono text-xs font-semibold text-[#d4a574]">{s.key}</span>
+                    <span className="text-muted-foreground"> — </span>
+                    <span>{s.summary || '(no summary)'}</span>
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  <label htmlFor={`gen-sut-story-${encodeURIComponent(s.key)}`} className="text-xs font-medium text-muted-foreground">
+                    SUT endpoint URL
+                  </label>
+                  <Input
+                    id={`gen-sut-story-${encodeURIComponent(s.key)}`}
+                    type="url"
+                    autoComplete="url"
+                    placeholder="https://api.example.com"
+                    value={storySutDraftByKey[s.key] ?? ''}
+                    onChange={(e) =>
+                      setStorySutDraftByKey((prev) => ({
+                        ...prev,
+                        [s.key]: e.target.value,
+                      }))
+                    }
+                    disabled={isGenerating}
+                    className="border-border/80 bg-background dark:bg-black/20"
+                  />
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    Sent as the orchestration <span className="font-mono">api_base_url</span> for{' '}
+                    <span className="font-mono">{s.key}</span>.
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+          <div className="flex flex-col gap-3 max-w-2xl">
+            {setupError ? <p className="text-sm text-destructive">{setupError}</p> : null}
+            <Button
+              type="button"
+              className={cn('w-full sm:w-auto gap-2', ACCENT_BTN)}
+              disabled={isGenerating}
+              onClick={() => void handleGenerate()}
+            >
+              {isGenerating ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden />
+                  Generating…
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-4 w-4 shrink-0" aria-hidden />
+                  Generate test cases
+                </>
+              )}
+            </Button>
+          </div>
+        </>
       ) : null}
 
       {showResultsPanel ? (

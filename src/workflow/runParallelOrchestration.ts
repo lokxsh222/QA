@@ -59,7 +59,7 @@ export async function runParallelStoryOrchestration(opts: {
   const missing = stories.find((s) => !(storyTestUrls[s.key] || apiBaseUrl || '').trim());
   if (missing) {
     throw new Error(
-      `API base URL / testing URL is required for story ${missing.key}. Configure the SUT base URL (Execution uses orchestration store apiBaseUrl).`
+      `SUT endpoint URL is required for story ${missing.key}. Enter an http(s) URL for each story on the Generated Test Cases setup step (or populate story testing URLs).`
     );
   }
 

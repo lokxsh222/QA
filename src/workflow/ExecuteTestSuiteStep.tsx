@@ -30,12 +30,20 @@ import {
   behaveScenarioReportKey,
   getBehaveFeatureList,
   listScenarioLabelsFromBehaveReport,
+  mergeBehaveReportsConcatFeatures,
   mergeTestExecutionIntoHierarchy,
 } from '@/lib/behaveReport';
-import { aggregateScenarioCountForStory, listPlannedScenarioLabelsForStory, pendingScenarioTitlesNotInBehaveReport } from '@/lib/qaPipeline';
+import {
+  aggregateScenarioCountForStory,
+  gapScenarioTitlesForStory,
+  listPlannedScenarioLabelsForStory,
+  pendingScenarioTitlesNotInBehaveReport,
+  storyKeyForFeatureBasename,
+} from '@/lib/qaPipeline';
 import { createScenarioParser, buildScenarioLabel } from '@/lib/behaveStreamScenarioParser';
 import { completedStoryIdsForRun } from '@/lib/storyKeysEligible';
 import { publishFailedBugsToJira } from '@/api/publish';
+import { resolveStoryTestingUrl } from '@/lib/testingUrl';
 
 const ACCENT_BTN =
   'bg-[#d4a574] text-[#1a1a1a] hover:bg-[#c49a6c] dark:bg-[#d4a574] dark:text-[#1a1a1a] font-semibold';
@@ -256,6 +264,8 @@ export function ExecuteTestSuiteStep({
 }) {
   const sessionId = useOrchestrationStore((s) => s.sessionId);
   const apiBaseUrl = useOrchestrationStore((s) => s.apiBaseUrl);
+  const storyTestUrls = useOrchestrationStore((s) => s.storyTestUrls);
+  const jiraStories = useOrchestrationStore((s) => s.jiraStories);
   const bulkHierarchy = useOrchestrationStore((s) => s.bulkHierarchy);
   const primaryJiraIssueKey = useOrchestrationStore((s) => s.primaryJiraIssueKey);
   const jiraAccessToken = useOrchestrationStore((s) => s.jiraAccessToken);
@@ -271,6 +281,31 @@ export function ExecuteTestSuiteStep({
     const p = (primaryJiraIssueKey || '').trim();
     return p ? [p] : [];
   }, [bulkHierarchy, primaryJiraIssueKey]);
+
+  const jiraSummaryByKey = useMemo(() => new Map(jiraStories.map((r) => [r.key, r.summary || ''])), [jiraStories]);
+
+  const testingUrlByStory = useMemo(() => {
+    const m: Record<string, string> = {};
+    for (const sk of storiesGeneratedForRun) {
+      m[sk] = resolveStoryTestingUrl(sk, storyTestUrls, apiBaseUrl);
+    }
+    return m;
+  }, [storiesGeneratedForRun, storyTestUrls, apiBaseUrl]);
+
+  const allStoriesHaveTestingUrl = useMemo(
+    () =>
+      storiesGeneratedForRun.length === 0
+        ? false
+        : storiesGeneratedForRun.every((sk) => Boolean(testingUrlByStory[sk])),
+    [storiesGeneratedForRun, testingUrlByStory]
+  );
+
+  /** When stories resolve to more than one distinct http(s) base, Behave must run once per URL (backend single API_BASE_URL per process). */
+  const usePerStorySequentialRuns = useMemo(() => {
+    const urls = storiesGeneratedForRun.map((sk) => testingUrlByStory[sk]).filter(Boolean);
+    if (urls.length === 0) return false;
+    return new Set(urls).size > 1;
+  }, [storiesGeneratedForRun, testingUrlByStory]);
 
   const [phase, setPhase] = useState<ExecutePhase>('idle');
   const [progressPct, setProgressPct] = useState(0);
@@ -422,8 +457,9 @@ export function ExecuteTestSuiteStep({
   const startRetryDrainIfIdle = () => {
     if (retryDrainLockedRef.current) return;
     const sid = (sessionId || '').trim();
-    const api = (apiBaseUrl || '').trim();
-    if (!sid || !api) return;
+    if (!sid) return;
+    const { storyTestUrls: stUrls, apiBaseUrl: storeApi } = useOrchestrationStore.getState();
+    const hier = useOrchestrationStore.getState().bulkHierarchy;
     retryDrainLockedRef.current = true;
     setRetryExecuting(true);
     void (async () => {
@@ -446,98 +482,29 @@ export function ExecuteTestSuiteStep({
             if (changed) setRetryPendingBump((x) => x + 1);
           };
 
-          const batchBehaveNames: string[] = [];
-          const seenLower = new Set<string>();
+          const storyOrder = new Map(storiesGeneratedForRun.map((k, i) => [k, i]));
+          const jobsByStory = new Map<string, RetryQueuedJob[]>();
           for (const job of batch) {
-            const n = job.behaveScenarioName.trim();
-            if (!n) continue;
-            const kl = n.toLowerCase();
-            if (seenLower.has(kl)) continue;
-            seenLower.add(kl);
-            batchBehaveNames.push(n);
-          }
-          if (batchBehaveNames.length === 0) {
-            releasePendingForBatch();
-            continue;
+            const base = job.scenarioReportKey.split('\u0000')[0] || '';
+            const sk =
+              storyKeyForFeatureBasename(hier, base) ||
+              (resolvedRunStoryId || '').trim() ||
+              storiesGeneratedForRun[0] ||
+              '';
+            if (!jobsByStory.has(sk)) jobsByStory.set(sk, []);
+            jobsByStory.get(sk)!.push(job);
           }
 
-          const batchDiag = batch.map((j) => j.displayId).join(', ');
-          parserRef.current = createScenarioParser();
-          const totalScenarios = batchBehaveNames.length;
-          setQueuedCount(totalScenarios);
-          setPassedCountDisplay(0);
-          setFailedCountDisplay(0);
-          setParserRunning(0);
-          setProgressPct(0);
-          setLiveFailedLabels([]);
-          setPassedDetailLabels([]);
+          const orderedStoryKeys = [...jobsByStory.keys()].sort(
+            (a, b) => (storyOrder.get(a) ?? 999) - (storyOrder.get(b) ?? 999)
+          );
 
-          try {
-            setLiveFlat((prev) => [
-              ...prev,
-              {
-                epicKey: 'BEHAVE',
-                epicTitle: 'Behave test run',
-                t: formatLogTime(),
-                kind: 'info',
-                msg: `[retry] Sending browser fetch → QA Agent: POST ${bffAbsoluteUrl('/api/qa/run-tests/stream')} — scenario_filters=${batchBehaveNames.map((x) => `"${x}"`).join(', ')}. Requests like POST /api/complex appear on your API-under-test (${api || 'unset api_base_url'}), which is separate from this URL.`,
-              },
-            ]);
+          let abortRetryWhile = false;
 
-            await streamRunTests({
-              sessionId: sid,
-              apiBaseUrl: api,
-              storyIds: storiesGeneratedForRun,
-              storyId: resolvedRunStoryId || undefined,
-              scenarioNames: batchBehaveNames,
-              signal,
-              onLog: (channel, line) => {
-                parserRef.current.onLine(lineForScenarioParser(line));
-                const st = parserRef.current.state;
-                const cap =
-                  totalScenarios > 0 && st.summaryScenarioCap > 0
-                    ? Math.min(totalScenarios, st.summaryScenarioCap)
-                    : totalScenarios;
-                const run = st.active || st.stepPulse ? 1 : 0;
-                const done = st.completedPass + st.completedFail;
-                const queued = cap > 0 ? Math.max(0, cap - done - run) : 0;
-                setQueuedCount(queued);
-                setPassedCountDisplay(st.completedPass);
-                setFailedCountDisplay(st.completedFail);
-                setParserRunning(run);
-                setPassedDetailLabels([...st.passedScenarioLabels]);
-                setLiveFailedLabels([...st.failedScenarioLabels]);
-                setRunningScenarioLabel(runningLabelFromParserState(st));
-                if (cap > 0) {
-                  setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
-                } else {
-                  setProgressPct((p) => Math.min(95, p + 1));
-                }
-                setLiveFlat((prev) => [
-                  ...prev,
-                  {
-                    epicKey: 'BEHAVE',
-                    epicTitle: 'Behave test run',
-                    t: formatLogTime(),
-                    kind: inferLogKind(line, channel),
-                    msg: channel === 'stderr' ? `[retry stderr] ${line}` : `[retry] ${line}`,
-                  },
-                ]);
-              },
-            });
-
-            parserRef.current.flush();
-            const st = parserRef.current.state;
-            setPassedCountDisplay(st.completedPass);
-            setFailedCountDisplay(st.completedFail);
-            setParserRunning(0);
-            setQueuedCount(0);
-            setPassedDetailLabels([...st.passedScenarioLabels]);
-            setLiveFailedLabels([...st.failedScenarioLabels]);
-            setRunningScenarioLabel(null);
-
-            const patchReport = await fetchLatestReport(sid);
-            if (!patchReport) {
+          for (const groupStoryKey of orderedStoryKeys) {
+            const groupJobs = jobsByStory.get(groupStoryKey)!;
+            const groupApi = resolveStoryTestingUrl(groupStoryKey, stUrls, storeApi);
+            if (!groupApi) {
               setLiveFlat((prev) => [
                 ...prev,
                 {
@@ -545,58 +512,161 @@ export function ExecuteTestSuiteStep({
                   epicTitle: 'Behave test run',
                   t: formatLogTime(),
                   kind: 'fail',
-                  msg: `[retry] [${batchDiag}] no Behave JSON report returned after rerun (-n filters: ${batchBehaveNames.map((x) => `"${x}"`).join(', ')}).`,
+                  msg: `[retry] No SUT URL for story ${groupStoryKey}. Set it in step 3 (Generate Test Cases).`,
                 },
               ]);
-              releasePendingForBatch();
               continue;
             }
 
-            const merged = applyBehaveReportScenarioPatch(lastMergedReportRef.current ?? patchReport, patchReport);
-            lastMergedReportRef.current = merged;
-            setReportData(merged);
+            const batchBehaveNames: string[] = [];
+            const seenLower = new Set<string>();
+            for (const job of groupJobs) {
+              const n = job.behaveScenarioName.trim();
+              if (!n) continue;
+              const kl = n.toLowerCase();
+              if (seenLower.has(kl)) continue;
+              seenLower.add(kl);
+              batchBehaveNames.push(n);
+            }
+            if (batchBehaveNames.length === 0) continue;
 
-            const features = getBehaveFeatureList(merged);
-            const cur = useOrchestrationStore.getState().bulkHierarchy;
-            if (Array.isArray(cur) && cur.length > 0 && features.length > 0) {
-              setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, features));
-            }
-            const agg = aggregateScenarioStats(features);
-            setFailedRows(failedRowsFromReport(merged, retryLedgerRef.current));
-            setPassedDetailLabels(listScenarioLabelsFromBehaveReport(merged, 'passed'));
+            const batchDiag = groupJobs.map((j) => j.displayId).join(', ');
+            parserRef.current = createScenarioParser();
+            const totalScenarios = batchBehaveNames.length;
+            setQueuedCount(totalScenarios);
+            setPassedCountDisplay(0);
+            setFailedCountDisplay(0);
+            setParserRunning(0);
+            setProgressPct(0);
             setLiveFailedLabels([]);
-            setPassedCountDisplay(agg.passed);
-            setFailedCountDisplay(agg.failed);
-            setProgressPct(100);
-            releasePendingForBatch();
-          } catch (e) {
-            if ((e as { name?: string }).name === 'AbortError') {
-              releasePendingForBatch();
-              break;
-            }
-            const msg = e instanceof Error ? e.message : String(e);
-            setLiveFlat((prev) => [
-              ...prev,
-              {
-                epicKey: 'BEHAVE',
-                epicTitle: 'Behave test run',
-                t: formatLogTime(),
-                kind: 'fail',
-                msg: `[retry] [${batchDiag}] streamed run failed (${batchBehaveNames.map((x) => `"${x}"`).join(', ')}): ${msg}`,
-              },
-            ]);
-            const patchReportErr = await fetchLatestReport(sid).catch(() => null);
-            if (patchReportErr && lastMergedReportRef.current != null) {
-              const merged = applyBehaveReportScenarioPatch(lastMergedReportRef.current, patchReportErr);
+            setPassedDetailLabels([]);
+
+            try {
+              setLiveFlat((prev) => [
+                ...prev,
+                {
+                  epicKey: 'BEHAVE',
+                  epicTitle: 'Behave test run',
+                  t: formatLogTime(),
+                  kind: 'info',
+                  msg: `[retry] Story ${groupStoryKey} → POST ${bffAbsoluteUrl('/api/qa/run-tests/stream')} — scenario_filters=${batchBehaveNames.map((x) => `"${x}"`).join(', ')} — SUT ${groupApi}`,
+                },
+              ]);
+
+              await streamRunTests({
+                sessionId: sid,
+                apiBaseUrl: groupApi,
+                storyIds: [groupStoryKey],
+                storyId: groupStoryKey,
+                scenarioNames: batchBehaveNames,
+                signal,
+                onLog: (channel, line) => {
+                  parserRef.current.onLine(lineForScenarioParser(line));
+                  const st = parserRef.current.state;
+                  const cap =
+                    totalScenarios > 0 && st.summaryScenarioCap > 0
+                      ? Math.min(totalScenarios, st.summaryScenarioCap)
+                      : totalScenarios;
+                  const run = st.active || st.stepPulse ? 1 : 0;
+                  const done = st.completedPass + st.completedFail;
+                  const queued = cap > 0 ? Math.max(0, cap - done - run) : 0;
+                  setQueuedCount(queued);
+                  setPassedCountDisplay(st.completedPass);
+                  setFailedCountDisplay(st.completedFail);
+                  setParserRunning(run);
+                  setPassedDetailLabels([...st.passedScenarioLabels]);
+                  setLiveFailedLabels([...st.failedScenarioLabels]);
+                  setRunningScenarioLabel(runningLabelFromParserState(st));
+                  if (cap > 0) {
+                    setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
+                  } else {
+                    setProgressPct((p) => Math.min(95, p + 1));
+                  }
+                  setLiveFlat((prev) => [
+                    ...prev,
+                    {
+                      epicKey: 'BEHAVE',
+                      epicTitle: 'Behave test run',
+                      t: formatLogTime(),
+                      kind: inferLogKind(line, channel),
+                      msg: channel === 'stderr' ? `[retry stderr] ${line}` : `[retry] ${line}`,
+                    },
+                  ]);
+                },
+              });
+
+              parserRef.current.flush();
+              const st = parserRef.current.state;
+              setPassedCountDisplay(st.completedPass);
+              setFailedCountDisplay(st.completedFail);
+              setParserRunning(0);
+              setQueuedCount(0);
+              setPassedDetailLabels([...st.passedScenarioLabels]);
+              setLiveFailedLabels([...st.failedScenarioLabels]);
+              setRunningScenarioLabel(null);
+
+              const patchReport = await fetchLatestReport(sid);
+              if (!patchReport) {
+                setLiveFlat((prev) => [
+                  ...prev,
+                  {
+                    epicKey: 'BEHAVE',
+                    epicTitle: 'Behave test run',
+                    t: formatLogTime(),
+                    kind: 'fail',
+                    msg: `[retry] [${batchDiag}] no Behave JSON report returned after rerun (-n filters: ${batchBehaveNames.map((x) => `"${x}"`).join(', ')}).`,
+                  },
+                ]);
+                continue;
+              }
+
+              const merged = applyBehaveReportScenarioPatch(lastMergedReportRef.current ?? patchReport, patchReport);
               lastMergedReportRef.current = merged;
+              setReportData(merged);
+
               const features = getBehaveFeatureList(merged);
+              const cur = useOrchestrationStore.getState().bulkHierarchy;
+              if (Array.isArray(cur) && cur.length > 0 && features.length > 0) {
+                setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, features));
+              }
               const agg = aggregateScenarioStats(features);
               setFailedRows(failedRowsFromReport(merged, retryLedgerRef.current));
+              setPassedDetailLabels(listScenarioLabelsFromBehaveReport(merged, 'passed'));
+              setLiveFailedLabels([]);
               setPassedCountDisplay(agg.passed);
               setFailedCountDisplay(agg.failed);
+              setProgressPct(100);
+            } catch (e) {
+              if ((e as { name?: string }).name === 'AbortError') {
+                abortRetryWhile = true;
+                break;
+              }
+              const msg = e instanceof Error ? e.message : String(e);
+              setLiveFlat((prev) => [
+                ...prev,
+                {
+                  epicKey: 'BEHAVE',
+                  epicTitle: 'Behave test run',
+                  t: formatLogTime(),
+                  kind: 'fail',
+                  msg: `[retry] [${batchDiag}] streamed run failed (${batchBehaveNames.map((x) => `"${x}"`).join(', ')}): ${msg}`,
+                },
+              ]);
+              const patchReportErr = await fetchLatestReport(sid).catch(() => null);
+              if (patchReportErr && lastMergedReportRef.current != null) {
+                const merged = applyBehaveReportScenarioPatch(lastMergedReportRef.current, patchReportErr);
+                lastMergedReportRef.current = merged;
+                const features = getBehaveFeatureList(merged);
+                const agg = aggregateScenarioStats(features);
+                setFailedRows(failedRowsFromReport(merged, retryLedgerRef.current));
+                setPassedCountDisplay(agg.passed);
+                setFailedCountDisplay(agg.failed);
+              }
             }
-            releasePendingForBatch();
           }
+
+          releasePendingForBatch();
+          if (abortRetryWhile) break;
         }
       } finally {
         retryDrainLockedRef.current = false;
@@ -623,8 +693,11 @@ export function ExecuteTestSuiteStep({
   const enqueueFailedScenarioRetry = (row: FailedRow) => {
     if (!executionComplete || row.retryCount >= 2) return;
     const sid = (sessionId || '').trim();
-    const api = (apiBaseUrl || '').trim();
-    if (!sid || !api) return;
+    const base = row.scenarioReportKey.split('\u0000')[0] || '';
+    const storyKey =
+      storyKeyForFeatureBasename(bulkHierarchy, base) || (resolvedRunStoryId || '').trim();
+    const url = resolveStoryTestingUrl(storyKey, storyTestUrls, apiBaseUrl);
+    if (!sid || !url) return;
     const nm = row.behaveScenarioName.trim();
     if (!nm) return;
 
@@ -699,20 +772,22 @@ export function ExecuteTestSuiteStep({
       return;
     }
 
-    const api = (apiBaseUrl || '').trim();
-    if (!api) {
-      setLiveFlat([
-        {
-          epicKey: 'BEHAVE',
-          epicTitle: 'Behave test run',
-          t: formatLogTime(),
-          kind: 'fail',
-          msg: 'API base URL is required. Set it in Execution setup / orchestration settings.',
-        },
-      ]);
-      setPhase('complete');
-      setProgressPct(100);
-      return;
+    for (const sk of storiesGeneratedForRun) {
+      const u = testingUrlByStory[sk];
+      if (!u) {
+        setLiveFlat([
+          {
+            epicKey: 'BEHAVE',
+            epicTitle: 'Behave test run',
+            t: formatLogTime(),
+            kind: 'fail',
+            msg: `SUT endpoint URL is required for story ${sk}. Set it in step 3 (Generate Test Cases), or configure a default API base URL in orchestration settings.`,
+          },
+        ]);
+        setPhase('complete');
+        setProgressPct(100);
+        return;
+      }
     }
 
     setPhase('running');
@@ -727,159 +802,306 @@ export function ExecuteTestSuiteStep({
     }
 
     void (async () => {
+      const runSequential = usePerStorySequentialRuns;
+
+      const hydrateFromBehaveSnapshot = (rep: unknown) => {
+        lastMergedReportRef.current = rep;
+        setReportData(rep);
+        const feats = getBehaveFeatureList(rep);
+        const cur = useOrchestrationStore.getState().bulkHierarchy;
+        if (Array.isArray(cur) && cur.length > 0 && feats.length > 0) {
+          setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, feats));
+        }
+        const agg = aggregateScenarioStats(feats);
+        setFailedRows(failedRowsFromReport(rep, retryLedgerRef.current));
+        setPassedDetailLabels(listScenarioLabelsFromBehaveReport(rep, 'passed'));
+        setLiveFailedLabels([]);
+        setPassedCountDisplay(agg.passed);
+        setFailedCountDisplay(agg.failed);
+      };
+
       try {
-        await streamRunTests({
-          sessionId,
-          apiBaseUrl: api,
-          storyIds: storiesGeneratedForRun,
-          storyId: resolvedRunStoryId || undefined,
-          signal,
-          onLog: (channel, line) => {
-            parserRef.current.onLine(lineForScenarioParser(line));
-            const st = parserRef.current.state;
-            const cap =
-              totalScenarios > 0 && st.summaryScenarioCap > 0
-                ? Math.min(totalScenarios, st.summaryScenarioCap)
-                : totalScenarios;
-            const run = (st.active || st.stepPulse) ? 1 : 0;
-            const done = st.completedPass + st.completedFail;
-            const queued = cap > 0 ? Math.max(0, cap - done - run) : 0;
-            setQueuedCount(queued);
-            setPassedCountDisplay(st.completedPass);
-            setFailedCountDisplay(st.completedFail);
-            setParserRunning(run);
-            setPassedDetailLabels([...st.passedScenarioLabels]);
-            setLiveFailedLabels([...st.failedScenarioLabels]);
-            setRunningScenarioLabel(runningLabelFromParserState(st));
-            if (cap > 0) {
-              setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
-            } else {
-              setProgressPct((p) => Math.min(95, p + 1));
-            }
-            setLiveFlat((prev) => [
-              ...prev,
-              {
-                epicKey: 'BEHAVE',
-                epicTitle: 'Behave test run',
-                t: formatLogTime(),
-                kind: inferLogKind(line, channel),
-                msg: channel === 'stderr' ? `[stderr] ${line}` : line,
-              },
-            ]);
-          },
-        });
+        let consolidatedReport: unknown | null = null;
+        let scenarioOffset = 0;
+        const unifiedUrl = testingUrlByStory[storiesGeneratedForRun[0]];
 
-        parserRef.current.flush();
-        const st = parserRef.current.state;
-        setPassedCountDisplay(st.completedPass);
-        setFailedCountDisplay(st.completedFail);
-        setParserRunning(0);
-        setQueuedCount(0);
-        setPassedDetailLabels([...st.passedScenarioLabels]);
-        setLiveFailedLabels([...st.failedScenarioLabels]);
-        setRunningScenarioLabel(null);
-
-        const hydrateFromBehaveSnapshot = (rep: unknown) => {
-          lastMergedReportRef.current = rep;
-          setReportData(rep);
-          const feats = getBehaveFeatureList(rep);
-          const cur = useOrchestrationStore.getState().bulkHierarchy;
-          if (Array.isArray(cur) && cur.length > 0 && feats.length > 0) {
-            setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, feats));
+        const attachOnLog = (streamTotal: number) => (channel: 'stdout' | 'stderr', line: string) => {
+          parserRef.current.onLine(lineForScenarioParser(line));
+          const st = parserRef.current.state;
+          const cap =
+            streamTotal > 0 && st.summaryScenarioCap > 0
+              ? Math.min(streamTotal, st.summaryScenarioCap)
+              : streamTotal;
+          const run = (st.active || st.stepPulse) ? 1 : 0;
+          const done = st.completedPass + st.completedFail;
+          const queued = cap > 0 ? Math.max(0, cap - done - run) : 0;
+          setQueuedCount(queued);
+          setPassedCountDisplay(st.completedPass);
+          setFailedCountDisplay(st.completedFail);
+          setParserRunning(run);
+          setPassedDetailLabels([...st.passedScenarioLabels]);
+          setLiveFailedLabels([...st.failedScenarioLabels]);
+          setRunningScenarioLabel(runningLabelFromParserState(st));
+          if (runSequential && totalScenarios > 0) {
+            const gDone = scenarioOffset + done + run;
+            setProgressPct(Math.min(99, Math.round((gDone / totalScenarios) * 100)));
+          } else if (cap > 0) {
+            setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
+          } else {
+            setProgressPct((p) => Math.min(95, p + 1));
           }
-          const agg = aggregateScenarioStats(feats);
-          setFailedRows(failedRowsFromReport(rep, retryLedgerRef.current));
-          setPassedDetailLabels(listScenarioLabelsFromBehaveReport(rep, 'passed'));
-          setLiveFailedLabels([]);
-          setPassedCountDisplay(agg.passed);
-          setFailedCountDisplay(agg.failed);
-        };
-
-        let consolidatedReport: unknown | null = await fetchLatestReport(sessionId);
-        if (consolidatedReport) hydrateFromBehaveSnapshot(consolidatedReport);
-
-        const queuedScenarioTitlesGap = consolidatedReport
-          ? pendingScenarioTitlesNotInBehaveReport(consolidatedReport, plannedScenarioLabels)
-          : [];
-        if (!signal.aborted && queuedScenarioTitlesGap.length > 0) {
           setLiveFlat((prev) => [
             ...prev,
             {
               epicKey: 'BEHAVE',
               epicTitle: 'Behave test run',
               t: formatLogTime(),
-              kind: 'info',
-              msg: `[suite follow-up] ${queuedScenarioTitlesGap.length} queued planner scenario(s) absent from Behave JSON → POST ${bffAbsoluteUrl('/api/qa/run-tests/stream')} with ${queuedScenarioTitlesGap.map((x) => `-n "${x}"`).join(', ')}. SUT traffic (e.g. /api/complex) uses api_base_url from Execution setup (${api}).`,
+              kind: inferLogKind(line, channel),
+              msg: channel === 'stderr' ? `[stderr] ${line}` : line,
             },
           ]);
+        };
 
-          parserRef.current = createScenarioParser();
-          const followTotal = queuedScenarioTitlesGap.length;
-          setQueuedCount(followTotal);
-          setPassedCountDisplay(0);
-          setFailedCountDisplay(0);
-          setProgressPct(0);
-
+        if (!runSequential) {
           await streamRunTests({
             sessionId,
-            apiBaseUrl: api,
+            apiBaseUrl: unifiedUrl,
             storyIds: storiesGeneratedForRun,
             storyId: resolvedRunStoryId || undefined,
-            scenarioNames: queuedScenarioTitlesGap,
             signal,
-            onLog: (channel, line) => {
-              parserRef.current.onLine(lineForScenarioParser(line));
-              const pst = parserRef.current.state;
-              const cap =
-                followTotal > 0 && pst.summaryScenarioCap > 0
-                  ? Math.min(followTotal, pst.summaryScenarioCap)
-                  : followTotal;
-              const run = pst.active || pst.stepPulse ? 1 : 0;
-              const done = pst.completedPass + pst.completedFail;
-              const q = cap > 0 ? Math.max(0, cap - done - run) : 0;
-              setQueuedCount(q);
-              setPassedCountDisplay(pst.completedPass);
-              setFailedCountDisplay(pst.completedFail);
-              setParserRunning(run);
-              setPassedDetailLabels([...pst.passedScenarioLabels]);
-              setLiveFailedLabels([...pst.failedScenarioLabels]);
-              setRunningScenarioLabel(runningLabelFromParserState(pst));
-              if (cap > 0) {
-                setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
-              }
+            onLog: attachOnLog(totalScenarios),
+          });
+
+          parserRef.current.flush();
+          const stDone = parserRef.current.state;
+          setPassedCountDisplay(stDone.completedPass);
+          setFailedCountDisplay(stDone.completedFail);
+          setParserRunning(0);
+          setQueuedCount(0);
+          setPassedDetailLabels([...stDone.passedScenarioLabels]);
+          setLiveFailedLabels([...stDone.failedScenarioLabels]);
+          setRunningScenarioLabel(null);
+
+          consolidatedReport = await fetchLatestReport(sessionId);
+          if (consolidatedReport) hydrateFromBehaveSnapshot(consolidatedReport);
+        } else {
+          for (const sk of storiesGeneratedForRun) {
+            if (signal.aborted) break;
+            const url = testingUrlByStory[sk];
+            const capStory = Math.max(1, aggregateScenarioCountForStory(bulkHierarchy, sk));
+
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: 'info',
+                msg: `[execute] Story ${sk} → SUT ${url} (sequential run; Behave uses one API_BASE_URL per process).`,
+              },
+            ]);
+
+            parserRef.current = createScenarioParser();
+
+            await streamRunTests({
+              sessionId,
+              apiBaseUrl: url,
+              storyIds: [sk],
+              storyId: sk,
+              signal,
+              onLog: attachOnLog(capStory),
+            });
+
+            parserRef.current.flush();
+            const stEnd = parserRef.current.state;
+            scenarioOffset += stEnd.completedPass + stEnd.completedFail;
+            setPassedCountDisplay(stEnd.completedPass);
+            setFailedCountDisplay(stEnd.completedFail);
+            setParserRunning(0);
+            setQueuedCount(0);
+            setPassedDetailLabels([...stEnd.passedScenarioLabels]);
+            setLiveFailedLabels([...stEnd.failedScenarioLabels]);
+            setRunningScenarioLabel(null);
+
+            const latest = await fetchLatestReport(sessionId);
+            if (latest) {
+              consolidatedReport =
+                consolidatedReport == null
+                  ? latest
+                  : mergeBehaveReportsConcatFeatures(consolidatedReport, latest);
+              hydrateFromBehaveSnapshot(consolidatedReport);
+            }
+          }
+        }
+
+        const queuedScenarioTitlesGap = consolidatedReport
+          ? pendingScenarioTitlesNotInBehaveReport(consolidatedReport, plannedScenarioLabels)
+          : [];
+        if (!signal.aborted && queuedScenarioTitlesGap.length > 0) {
+          if (!runSequential) {
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: 'info',
+                msg: `[suite follow-up] ${queuedScenarioTitlesGap.length} queued planner scenario(s) absent from Behave JSON → POST ${bffAbsoluteUrl('/api/qa/run-tests/stream')} with ${queuedScenarioTitlesGap.map((x) => `-n "${x}"`).join(', ')}. SUT (${unifiedUrl}).`,
+              },
+            ]);
+
+            parserRef.current = createScenarioParser();
+            const followTotal = queuedScenarioTitlesGap.length;
+            setQueuedCount(followTotal);
+            setPassedCountDisplay(0);
+            setFailedCountDisplay(0);
+            setProgressPct(0);
+
+            await streamRunTests({
+              sessionId,
+              apiBaseUrl: unifiedUrl,
+              storyIds: storiesGeneratedForRun,
+              storyId: resolvedRunStoryId || undefined,
+              scenarioNames: queuedScenarioTitlesGap,
+              signal,
+              onLog: (channel, line) => {
+                parserRef.current.onLine(lineForScenarioParser(line));
+                const pst = parserRef.current.state;
+                const cap =
+                  followTotal > 0 && pst.summaryScenarioCap > 0
+                    ? Math.min(followTotal, pst.summaryScenarioCap)
+                    : followTotal;
+                const run = pst.active || pst.stepPulse ? 1 : 0;
+                const done = pst.completedPass + pst.completedFail;
+                const q = cap > 0 ? Math.max(0, cap - done - run) : 0;
+                setQueuedCount(q);
+                setPassedCountDisplay(pst.completedPass);
+                setFailedCountDisplay(pst.completedFail);
+                setParserRunning(run);
+                setPassedDetailLabels([...pst.passedScenarioLabels]);
+                setLiveFailedLabels([...pst.failedScenarioLabels]);
+                setRunningScenarioLabel(runningLabelFromParserState(pst));
+                if (cap > 0) {
+                  setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
+                }
+                setLiveFlat((prev) => [
+                  ...prev,
+                  {
+                    epicKey: 'BEHAVE',
+                    epicTitle: 'Behave test run',
+                    t: formatLogTime(),
+                    kind: inferLogKind(line, channel),
+                    msg:
+                      channel === 'stderr'
+                        ? `[suite follow-up stderr] ${line}`
+                        : `[suite follow-up] ${line}`,
+                  },
+                ]);
+              },
+            });
+
+            parserRef.current.flush();
+            const stFu = parserRef.current.state;
+            setPassedCountDisplay(stFu.completedPass);
+            setFailedCountDisplay(stFu.completedFail);
+            setParserRunning(0);
+            setQueuedCount(0);
+            setPassedDetailLabels([...stFu.passedScenarioLabels]);
+            setLiveFailedLabels([...stFu.failedScenarioLabels]);
+            setRunningScenarioLabel(null);
+
+            const patchFu = await fetchLatestReport(sessionId);
+            if (patchFu) {
+              consolidatedReport =
+                consolidatedReport != null
+                  ? applyBehaveReportScenarioPatch(consolidatedReport, patchFu)
+                  : patchFu;
+              hydrateFromBehaveSnapshot(consolidatedReport);
+            }
+          } else {
+            for (const sk of storiesGeneratedForRun) {
+              if (signal.aborted) break;
+              const titlesThis = gapScenarioTitlesForStory(queuedScenarioTitlesGap, bulkHierarchy, sk);
+              if (titlesThis.length === 0) continue;
+              const gapUrl = testingUrlByStory[sk];
+
               setLiveFlat((prev) => [
                 ...prev,
                 {
                   epicKey: 'BEHAVE',
                   epicTitle: 'Behave test run',
                   t: formatLogTime(),
-                  kind: inferLogKind(line, channel),
-                  msg:
-                    channel === 'stderr'
-                      ? `[suite follow-up stderr] ${line}`
-                      : `[suite follow-up] ${line}`,
+                  kind: 'info',
+                  msg: `[suite follow-up] Story ${sk}: ${titlesThis.length} scenario(s) → SUT ${gapUrl} — ${titlesThis.map((x) => `-n "${x}"`).join(', ')}`,
                 },
               ]);
-            },
-          });
 
-          parserRef.current.flush();
-          const stFu = parserRef.current.state;
-          setPassedCountDisplay(stFu.completedPass);
-          setFailedCountDisplay(stFu.completedFail);
-          setParserRunning(0);
-          setQueuedCount(0);
-          setPassedDetailLabels([...stFu.passedScenarioLabels]);
-          setLiveFailedLabels([...stFu.failedScenarioLabels]);
-          setRunningScenarioLabel(null);
+              parserRef.current = createScenarioParser();
+              const followTotal = titlesThis.length;
+              setQueuedCount(followTotal);
+              setPassedCountDisplay(0);
+              setFailedCountDisplay(0);
+              setProgressPct(0);
 
-          const patchFu = await fetchLatestReport(sessionId);
-          if (patchFu) {
-            consolidatedReport =
-              consolidatedReport != null
-                ? applyBehaveReportScenarioPatch(consolidatedReport, patchFu)
-                : patchFu;
-            hydrateFromBehaveSnapshot(consolidatedReport);
+              await streamRunTests({
+                sessionId,
+                apiBaseUrl: gapUrl,
+                storyIds: [sk],
+                storyId: sk,
+                scenarioNames: titlesThis,
+                signal,
+                onLog: (channel, line) => {
+                  parserRef.current.onLine(lineForScenarioParser(line));
+                  const pst = parserRef.current.state;
+                  const cap =
+                    followTotal > 0 && pst.summaryScenarioCap > 0
+                      ? Math.min(followTotal, pst.summaryScenarioCap)
+                      : followTotal;
+                  const run = pst.active || pst.stepPulse ? 1 : 0;
+                  const done = pst.completedPass + pst.completedFail;
+                  const q = cap > 0 ? Math.max(0, cap - done - run) : 0;
+                  setQueuedCount(q);
+                  setPassedCountDisplay(pst.completedPass);
+                  setFailedCountDisplay(pst.completedFail);
+                  setParserRunning(run);
+                  setPassedDetailLabels([...pst.passedScenarioLabels]);
+                  setLiveFailedLabels([...pst.failedScenarioLabels]);
+                  setRunningScenarioLabel(runningLabelFromParserState(pst));
+                  if (cap > 0) {
+                    setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
+                  }
+                  setLiveFlat((prev) => [
+                    ...prev,
+                    {
+                      epicKey: 'BEHAVE',
+                      epicTitle: 'Behave test run',
+                      t: formatLogTime(),
+                      kind: inferLogKind(line, channel),
+                      msg:
+                        channel === 'stderr'
+                          ? `[suite follow-up stderr] ${line}`
+                          : `[suite follow-up] ${line}`,
+                    },
+                  ]);
+                },
+              });
+
+              parserRef.current.flush();
+              const stSk = parserRef.current.state;
+              setPassedCountDisplay(stSk.completedPass);
+              setFailedCountDisplay(stSk.completedFail);
+              setParserRunning(0);
+              setQueuedCount(0);
+              setPassedDetailLabels([...stSk.passedScenarioLabels]);
+              setLiveFailedLabels([...stSk.failedScenarioLabels]);
+              setRunningScenarioLabel(null);
+
+              const patchFu = await fetchLatestReport(sessionId);
+              if (patchFu && consolidatedReport != null) {
+                consolidatedReport = applyBehaveReportScenarioPatch(consolidatedReport, patchFu);
+                hydrateFromBehaveSnapshot(consolidatedReport);
+              }
+            }
           }
         }
 
@@ -1002,6 +1224,33 @@ export function ExecuteTestSuiteStep({
           <p className="text-sm text-muted-foreground leading-relaxed max-w-2xl">
             Runs automated tests for the user stories selected in step 3.
           </p>
+          {storiesGeneratedForRun.length > 0 ? (
+            <div
+              className={cn(
+                'mt-3 rounded-lg border border-border/60 dark:border-border bg-muted/15 dark:bg-black/20',
+                'px-3 py-3 space-y-2 max-w-2xl'
+              )}
+            >
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                SUT endpoints (from step 3)
+              </p>
+              <ul className="space-y-2 text-xs text-foreground m-0 list-none p-0">
+                {storiesGeneratedForRun.map((sk) => (
+                  <li key={sk} className="leading-snug">
+                    <span className="font-mono font-semibold text-[#d4a574]">{sk}</span>
+                    {jiraSummaryByKey.get(sk) ? (
+                      <span className="text-muted-foreground"> — {jiraSummaryByKey.get(sk)}</span>
+                    ) : null}
+                    <div className="mt-0.5 font-mono text-[11px] text-foreground/90 break-all">
+                      {testingUrlByStory[sk] || (
+                        <span className="text-destructive">Missing URL — set in Generate Test Cases</span>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center shrink-0">
           <div
@@ -1019,7 +1268,7 @@ export function ExecuteTestSuiteStep({
           <Button
             type="button"
             variant={phase === 'idle' ? 'default' : 'outline'}
-            disabled={isRunning || executionComplete || storiesGeneratedForRun.length === 0}
+            disabled={isRunning || executionComplete || storiesGeneratedForRun.length === 0 || !allStoriesHaveTestingUrl}
             title={
               executionComplete
                 ? 'Execution finished for this run'
@@ -1027,7 +1276,9 @@ export function ExecuteTestSuiteStep({
                   ? 'Execution in progress'
                   : storiesGeneratedForRun.length === 0
                     ? 'Complete generation (step 3) for your stories or set a primary Jira issue first'
-                    : undefined
+                    : !allStoriesHaveTestingUrl
+                      ? 'Each story needs a SUT URL from step 3 (or a default API base URL)'
+                      : undefined
             }
             onClick={handleStartExecution}
             className={cn(

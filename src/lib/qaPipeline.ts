@@ -197,6 +197,28 @@ export function aggregateScenarioCountForStory(hierarchy: unknown[], storyId: st
   return scenarioCount;
 }
 
+/** Map Behave feature file basename (e.g. `login.feature`) to workspace `storyId` using generated hierarchy. */
+export function storyKeyForFeatureBasename(hierarchy: unknown[], basename: string): string | null {
+  const bn = String(basename || '').trim();
+  if (!bn) return null;
+  for (const epic of hierarchy || []) {
+    const e = epic as { stories?: { storyId?: string; features?: { fileName?: string }[] }[] };
+    for (const story of e.stories || []) {
+      const sid = String(story.storyId || '').trim();
+      if (!sid) continue;
+      for (const ft of story.features || []) {
+        const fn = String((ft && ft.fileName) || '').trim();
+        if (!fn) continue;
+        const leaf = fn.split(/[/\\]/).pop() || fn;
+        if (leaf === bn || fn === bn || fn.endsWith(`/${bn}`) || fn.endsWith(`\\${bn}`)) {
+          return sid;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export function normalizePlannerScenarioLabelKey(s: string): string {
   return s.trim().toLowerCase().replace(/\s+/g, ' ');
 }
@@ -235,6 +257,24 @@ export function pendingScenarioTitlesNotInBehaveReport(
     names.push(title);
   }
   return names;
+}
+
+/** From `pendingScenarioTitlesNotInBehaveReport`, titles that belong to a given story (match generated Gherkin labels). */
+export function gapScenarioTitlesForStory(gapTitles: string[], hierarchy: unknown[], storyId: string): string[] {
+  const planned = listPlannedScenarioLabelsForStory(hierarchy, storyId);
+  const allowed = new Set(
+    planned.map((l) => extractScenarioTitleFromPlannerLabel(l).trim().toLowerCase()).filter(Boolean)
+  );
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const t of gapTitles) {
+    const k = t.trim().toLowerCase();
+    if (!k || !allowed.has(k)) continue;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(t.trim());
+  }
+  return out;
 }
 
 /** Stable ordered "Feature — Scenario" labels from generated Gherkin in the hierarchy (for queue hints in execute UI). */
@@ -292,6 +332,33 @@ export function scenarioNamesFromSanitySelection(
   const seen = new Set<string>();
   for (const item of sanityItems) {
     if (!pick.has(item.id)) continue;
+    const label = (item.label || '').trim();
+    const scenarioPart = extractScenarioTitleFromPlannerLabel(label);
+    const name = scenarioPart.trim() || label.trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(name);
+  }
+  return names;
+}
+
+/** Behave `-n` titles for one story only (sanity row ids are `sanity:<storyKey>:<index>`). */
+export function scenarioNamesFromSanitySelectionForStory(
+  sanityItems: { id: string; label: string }[],
+  sanityIds: string[],
+  storyKey: string
+): string[] {
+  const sid = String(storyKey || '').trim();
+  if (!sid) return [];
+  const pick = new Set(sanityIds);
+  const prefix = `sanity:${sid}:`;
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const item of sanityItems) {
+    if (!pick.has(item.id)) continue;
+    if (!String(item.id).startsWith(prefix)) continue;
     const label = (item.label || '').trim();
     const scenarioPart = extractScenarioTitleFromPlannerLabel(label);
     const name = scenarioPart.trim() || label.trim();
