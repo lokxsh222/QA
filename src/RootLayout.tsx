@@ -199,7 +199,27 @@ export function RootLayout() {
   };
 
   const openProjectInWorkflow = (project: Project) => {
+    const jiraKey = (project.jiraProjectKey || '').trim();
     const sessionWorkspace = project.workspaceSessionId || null;
+
+    if (jiraKey && !sessionWorkspace) {
+      const sessionId = useOrchestrationStore.getState().sessionId;
+      useWizardStore.getState().resumeExistingProject(sessionId, 1);
+      useWizardStore.getState().updateExecutionSetup({
+        projectId: jiraKey,
+        feature: '',
+        sprint: '',
+      });
+      useWizardStore.getState().updateProjectSetup({
+        name: (project.name || jiraKey).trim(),
+        domain: project.domain || '',
+        platform: project.platform || '',
+        description: project.description || '',
+      });
+      navigate(`/workflow/${encodeURIComponent(sessionId)}`);
+      return;
+    }
+
     if (!sessionWorkspace) {
       useWizardStore.getState().resetWizard();
       useOrchestrationStore.getState().ensureNewSession();

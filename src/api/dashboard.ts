@@ -46,6 +46,26 @@ export async function fetchDashboardSummary(executionUid: string): Promise<Dashb
   return data as DashboardSummary;
 }
 
+export interface ProjectDashboardMetrics {
+  project_key: string;
+  tests_generated: number;
+  pass_rate_pct: number | null;
+  last_execution_at: string | null;
+}
+
+/** Per-Jira-project rollups for the Projects table (`GET /api/qa/dashboard/project-metrics`). */
+export async function fetchProjectDashboardMetrics(projectKeys: string[]): Promise<ProjectDashboardMetrics[]> {
+  const keys = projectKeys.map((k) => k.trim()).filter(Boolean);
+  if (!keys.length) return [];
+  const qs = keys.map((k) => `projects=${encodeURIComponent(k)}`).join('&');
+  const resp = await fetch(apiUrl(`/api/qa/dashboard/project-metrics?${qs}`));
+  const data = await resp.json();
+  if (!resp.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Failed to load project metrics');
+  }
+  return Array.isArray(data) ? (data as ProjectDashboardMetrics[]) : [];
+}
+
 export function timePresetToRangeStart(preset: '7d' | '30d' | '90d' | 'all'): string | undefined {
   if (preset === 'all') return undefined;
   const days = preset === '7d' ? 7 : preset === '30d' ? 30 : 90;

@@ -1,8 +1,13 @@
 import { apiUrl } from '@/apiBase';
 
 export interface JiraProjectRow {
+  id?: string;
   key: string;
   name?: string;
+  avatar_url?: string | null;
+  archived?: boolean;
+  project_type_key?: string | null;
+  lead_display_name?: string | null;
 }
 
 export interface JiraEpicRow {
@@ -58,6 +63,35 @@ export async function fetchJiraProjects(accessToken: string | null): Promise<{
   return {
     projects,
     jiraConfigured: Boolean((data as { jira_configured?: boolean }).jira_configured),
+  };
+}
+
+export interface JiraProjectIssueCounts {
+  project_key: string;
+  epic_total: number;
+  story_total: number;
+  open_bug_total: number;
+  jira_configured: boolean;
+}
+
+export async function fetchJiraProjectIssueCounts(
+  projectKey: string,
+  accessToken: string | null
+): Promise<JiraProjectIssueCounts> {
+  const resp = await jiraFetch(
+    `/api/jira/projects/${encodeURIComponent(projectKey)}/issue-counts`,
+    accessToken
+  );
+  const data = (await resp.json().catch(() => ({}))) as JiraProjectIssueCounts & { detail?: string };
+  if (!resp.ok) {
+    throw new Error(typeof data.detail === 'string' ? data.detail : 'Failed to load project issue counts');
+  }
+  return {
+    project_key: String(data.project_key || projectKey),
+    epic_total: Number(data.epic_total) || 0,
+    story_total: Number(data.story_total) || 0,
+    open_bug_total: Number(data.open_bug_total) || 0,
+    jira_configured: Boolean(data.jira_configured),
   };
 }
 

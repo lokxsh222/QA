@@ -1,36 +1,37 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, ExternalLink, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Download, ExternalLink, Loader2, Plus } from 'lucide-react';
 import type { Project } from '@shared/schema';
-import { fetchDashboardExecutions } from '@/api/dashboard';
-import {
-  deleteProjectRegistrySession,
-  readProjectRegistry,
-  writeProjectRegistry,
-  type ProjectRegistryEntry,
-} from '@/lib/projectRegistry';
+import { fetchJiraProjects, fetchJiraProjectIssueCounts, type JiraProjectRow } from '@/api/jiraBrowse';
+import { fetchProjectDashboardMetrics, type ProjectDashboardMetrics } from '@/api/dashboard';
+import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { WelcomeHeaderBar } from '@/components/WelcomeHeaderBar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
 
+const DASH = '—';
+
+/** QA confidence on the Projects table: blends latest pass rate with Jira open-bug pressure (v1 heuristic). */
+function computeQaConfidence(passRatePct: number | null | undefined, openBugs: number): number {
+  if (passRatePct == null || !Number.isFinite(passRatePct)) return 0;
+  const bugPenalty = Math.min(35, Math.floor(Math.max(0, openBugs) * 1.5));
+  return Math.max(0, Math.min(100, Math.round(passRatePct * 0.72 + 22 - bugPenalty)));
+}
+
+function formatLastExecution(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return DASH;
+  return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
 interface ProjectTableRow {
   id: string;
-  /** Workspace session when this row is backed by a local registry entry */
-  sessionId: string | null;
-  executionUid: string | null;
+  jiraProjectKey: string;
   name: string;
-  status: 'Active' | 'Paused';
+  status: string;
   qaLead: string;
   epics: number;
   stories: number;
@@ -41,79 +42,89 @@ interface ProjectTableRow {
   lastExecution: string;
 }
 
-function fmtDate(iso: string | null | undefined): string {
-  if (!iso) return '—';
-  try {
-    return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-  } catch {
-    return String(iso);
-  }
+async function poolMap<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (true) {
+      const i = next++;
+      if (i >= items.length) break;
+      results[i] = await fn(items[i]);
+    }
+  };
+  const n = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(Array.from({ length: n }, () => worker()));
+  return results;
 }
 
-function registryToRow(r: ProjectRegistryEntry): ProjectTableRow {
+function jiraProjectToBaseRow(p: JiraProjectRow): ProjectTableRow {
+  const key = (p.key || '').trim();
+  const label = p.name?.trim() ? `${key} — ${p.name}` : key;
+  const archived = Boolean(p.archived);
   return {
-    id: r.sessionId,
-    sessionId: r.sessionId,
-    executionUid: r.executionUid ?? null,
-    name: r.name,
-    status: 'Active',
-    qaLead: r.qaLead || '—',
+    id: `jira:${key}`,
+    jiraProjectKey: key,
+    name: label,
+    status: archived ? 'Archived' : 'Active',
+    qaLead: (p.lead_display_name || '').trim() || DASH,
     epics: 0,
     stories: 0,
     testsGenerated: 0,
-    passRate: '—',
+    passRate: DASH,
     openBugs: 0,
     qaConfidence: 0,
-    lastExecution: fmtDate(r.updatedAt),
+    lastExecution: DASH,
   };
 }
 
 function rowToProject(row: ProjectTableRow): Project {
   return {
-    id: row.sessionId || row.executionUid || row.id,
-    workspaceSessionId: row.sessionId,
+    id: row.id,
+    jiraProjectKey: row.jiraProjectKey,
+    workspaceSessionId: null,
     name: row.name,
     domain: '',
     platform: '',
     description: '',
-    pipelineStatus: (row.sessionId ? 'tested' : 'prd_analyzed') as Project['pipelineStatus'],
-    currentStep: row.sessionId ? 7 : 1,
-    stories: Array(row.stories).fill({}),
-    epics: Array(row.epics).fill({}),
-    testCases: Array(Math.max(0, Math.round(row.testsGenerated / 4))).fill({}),
+    pipelineStatus: 'prd_analyzed' as Project['pipelineStatus'],
+    currentStep: 1,
+    stories: [],
+    epics: [],
+    testCases: [],
   };
 }
 
 function buildReportMarkdown(row: ProjectTableRow): string {
   return [
-    `# QA execution report — ${row.name}`,
+    `# Jira project — ${row.name}`,
     '',
     `**Generated:** ${new Date().toISOString()}`,
     '',
     '| Metric | Value |',
     '| --- | --- |',
+    `| Jira key | ${row.jiraProjectKey} |`,
     `| Status | ${row.status} |`,
     `| QA lead | ${row.qaLead} |`,
     `| Epics / stories | ${row.epics} / ${row.stories} |`,
-    `| Tests generated | ${row.testsGenerated} |`,
+    `| Tests generated | ${row.testsGenerated || DASH} |`,
     `| Pass rate | ${row.passRate} |`,
     `| Open bugs | ${row.openBugs} |`,
     `| QA confidence | ${row.qaConfidence}/100 |`,
     `| Last execution | ${row.lastExecution} |`,
     '',
-    '_Demo export — replace with API-generated PDF/HTML later._',
+    '_Epics/stories/bugs from Jira; tests, pass rate, and last run from QA DB rollups after workflow + upload/run; QA confidence blends pass rate with open bugs._',
     '',
   ].join('\n');
 }
 
 function downloadReport(row: ProjectTableRow) {
   const body = buildReportMarkdown(row);
-  const safeName = row.name.replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-') || 'project';
+  const safeName = row.jiraProjectKey.replace(/[^\w\s-]/g, '').trim() || 'project';
   const blob = new Blob([body], { type: 'text/markdown;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${safeName}-qa-report.md`;
+  a.download = `${safeName}-jira-project.md`;
   a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
@@ -126,6 +137,13 @@ const NEW_PROJECT_BTN =
 
 const ICON_ACTION =
   'h-8 w-8 shrink-0 border-border/70 bg-background/50 p-0 hover:bg-muted/60 dark:border-border';
+
+function statusToBadgeVariant(status: string): 'success' | 'secondary' | 'outline' {
+  const s = status.toLowerCase();
+  if (s === 'active') return 'success';
+  if (s === 'archived') return 'secondary';
+  return 'outline';
+}
 
 interface ProjectsPageProps {
   onStartNew: () => void;
@@ -141,34 +159,63 @@ export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPage
   const reload = useCallback(async () => {
     setLoading(true);
     setLoadError('');
+    const token = useOrchestrationStore.getState().jiraAccessToken;
+    if (!token) {
+      setLoadError('Connect Jira to load your projects.');
+      setRows([]);
+      setLoading(false);
+      return;
+    }
     try {
-      const reg = readProjectRegistry();
-      const executions = await fetchDashboardExecutions();
-      const linkedExec = new Set(reg.map((r) => r.executionUid).filter(Boolean) as string[]);
-      const fromReg = reg.map(registryToRow);
-      const fromEx = executions
-        .filter((ex) => !linkedExec.has(ex.execution_uid))
-        .map(
-          (ex): ProjectTableRow => ({
-            id: `ex:${ex.execution_uid}`,
-            sessionId: null,
-            executionUid: ex.execution_uid,
-            name: ex.jira_issue_key || `Run ${ex.execution_uid.slice(0, 8)}…`,
-            status: 'Active',
-            qaLead: '—',
-            epics: 0,
-            stories: 0,
-            testsGenerated: 0,
-            passRate: '—',
-            openBugs: 0,
-            qaConfidence: 0,
-            lastExecution: fmtDate(ex.started_at),
-          })
-        );
-      setRows([...fromReg, ...fromEx]);
+      const { projects } = await fetchJiraProjects(token);
+      const baseRows = projects.map(jiraProjectToBaseRow);
+      setRows(baseRows);
+
+      const counts = await poolMap(projects, 5, async (p) => {
+        const key = (p.key || '').trim();
+        if (!key) return { epic: 0, story: 0, bug: 0 };
+        try {
+          const c = await fetchJiraProjectIssueCounts(key, token);
+          return { epic: c.epic_total, story: c.story_total, bug: c.open_bug_total };
+        } catch {
+          return { epic: 0, story: 0, bug: 0 };
+        }
+      });
+
+      let metricsByKey = new Map<string, ProjectDashboardMetrics>();
+      try {
+        const keys = baseRows.map((r) => r.jiraProjectKey).filter(Boolean);
+        if (keys.length > 0) {
+          const metrics = await fetchProjectDashboardMetrics(keys);
+          metricsByKey = new Map(metrics.map((m) => [m.project_key.trim().toUpperCase(), m]));
+        }
+      } catch {
+        /* BFF or DB unavailable — leave QA columns at defaults */
+      }
+
+      setRows(
+        baseRows.map((row, i) => {
+          const c = counts[i];
+          const bugs = c?.bug ?? 0;
+          const m = metricsByKey.get(row.jiraProjectKey.trim().toUpperCase());
+          const passPct = m?.pass_rate_pct;
+          const testsGen = m?.tests_generated ?? 0;
+          const lastIso = m?.last_execution_at ?? null;
+          return {
+            ...row,
+            epics: c?.epic ?? 0,
+            stories: c?.story ?? 0,
+            openBugs: bugs,
+            testsGenerated: testsGen,
+            passRate: passPct != null && passPct >= 0 ? `${passPct}%` : DASH,
+            qaConfidence: computeQaConfidence(passPct ?? null, bugs),
+            lastExecution: lastIso ? formatLastExecution(lastIso) : DASH,
+          };
+        })
+      );
     } catch (e) {
-      setLoadError(e instanceof Error ? e.message : 'Failed to load projects');
-      setRows(readProjectRegistry().map(registryToRow));
+      setLoadError(e instanceof Error ? e.message : 'Failed to load Jira projects');
+      setRows([]);
     } finally {
       setLoading(false);
     }
@@ -178,19 +225,16 @@ export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPage
     void reload();
   }, [reload]);
 
-  const [editRow, setEditRow] = useState<ProjectTableRow | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editQaLead, setEditQaLead] = useState('');
-
-  const [deleteRow, setDeleteRow] = useState<ProjectTableRow | null>(null);
-
   const allIds = useMemo(() => rows.map((r) => r.id), [rows]);
   const allSelected = rows.length > 0 && allIds.every((id) => selectedIds.has(id));
   const someSelected = rows.some((r) => selectedIds.has(r.id));
 
-  const setSelectionForAll = useCallback((select: boolean) => {
-    setSelectedIds(select ? new Set(allIds) : new Set());
-  }, [allIds]);
+  const setSelectionForAll = useCallback(
+    (select: boolean) => {
+      setSelectedIds(select ? new Set(allIds) : new Set());
+    },
+    [allIds]
+  );
 
   const toggleRowSelected = useCallback((id: string, checked: boolean) => {
     setSelectedIds((prev) => {
@@ -201,60 +245,8 @@ export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPage
     });
   }, []);
 
-  const openEdit = (row: ProjectTableRow) => {
-    setEditRow(row);
-    setEditName(row.name);
-    setEditQaLead(row.qaLead);
-  };
-
-  const saveEdit = () => {
-    if (!editRow) return;
-    const trimmedName = editName.trim();
-    const trimmedLead = editQaLead.trim();
-    if (!trimmedName) return;
-    if (editRow.sessionId) {
-      const reg = readProjectRegistry();
-      const ix = reg.findIndex((e) => e.sessionId === editRow.sessionId);
-      if (ix >= 0) {
-        const next = [...reg];
-        next[ix] = { ...next[ix], name: trimmedName, qaLead: trimmedLead || next[ix].qaLead };
-        writeProjectRegistry(next);
-      }
-    }
-    setRows((prev) =>
-      prev.map((r) =>
-        r.id === editRow.id ? { ...r, name: trimmedName, qaLead: trimmedLead || r.qaLead } : r
-      )
-    );
-    setEditRow(null);
-  };
-
-  const confirmDelete = () => {
-    if (!deleteRow) return;
-    if (deleteRow.sessionId) {
-      deleteProjectRegistrySession(deleteRow.sessionId);
-    }
-    setRows((prev) => prev.filter((r) => r.id !== deleteRow.id));
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      next.delete(deleteRow.id);
-      return next;
-    });
-    setDeleteRow(null);
-  };
-
   const downloadSelectedReports = () => {
-    const selected = rows.filter((r) => selectedIds.has(r.id));
-    selected.forEach((row) => downloadReport(row));
-  };
-
-  const deleteSelected = () => {
-    const toRemove = rows.filter((r) => selectedIds.has(r.id));
-    toRemove.forEach((r) => {
-      if (r.sessionId) deleteProjectRegistrySession(r.sessionId);
-    });
-    setRows((prev) => prev.filter((r) => !selectedIds.has(r.id)));
-    setSelectedIds(new Set());
+    rows.filter((r) => selectedIds.has(r.id)).forEach((row) => downloadReport(row));
   };
 
   const headerCheckboxState = allSelected ? true : someSelected ? 'indeterminate' : false;
@@ -263,21 +255,19 @@ export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPage
     <div className="min-h-full bg-background text-foreground">
       <WelcomeHeaderBar onQuickNew={onStartNew} />
 
-        <div className="mx-auto max-w-[1600px] space-y-6 px-4 py-6 sm:px-6 lg:px-8 animate-in fade-in duration-300">
-        {loadError ? (
-          <p className="text-sm text-destructive">{loadError}</p>
-        ) : null}
+      <div className="mx-auto max-w-[1600px] space-y-6 px-4 py-6 sm:px-6 lg:px-8 animate-in fade-in duration-300">
+        {loadError ? <p className="text-sm text-destructive">{loadError}</p> : null}
         {loading ? (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-            Loading projects…
+            Loading Jira projects…
           </div>
         ) : null}
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 space-y-1">
             <h2 className="text-2xl font-bold tracking-tight text-foreground">Projects</h2>
             <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
-              Manage your QA automation projects and view their overall health.
+              Jira projects available to your account. Open a project to run the QA workflow with that Jira context.
             </p>
           </div>
           <Button
@@ -302,9 +292,6 @@ export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPage
             <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={downloadSelectedReports}>
               <Download className="h-3.5 w-3.5" aria-hidden />
               Download reports
-            </Button>
-            <Button type="button" variant="destructive" size="sm" onClick={deleteSelected}>
-              Delete selected
             </Button>
             <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>
               Clear selection
@@ -339,6 +326,13 @@ export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPage
                   </TableRow>
                 </TableHeader>
                 <TableBody>
+                  {!loading && rows.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={12} className="py-12 text-center text-sm text-muted-foreground">
+                        No Jira projects returned. Check your Jira connection and permissions.
+                      </TableCell>
+                    </TableRow>
+                  ) : null}
                   {rows.map((row) => (
                     <TableRow key={row.id} className="dark:border-border">
                       <TableCell className="pl-4 align-middle">
@@ -348,18 +342,16 @@ export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPage
                           onCheckedChange={(v) => toggleRowSelected(row.id, v === true)}
                         />
                       </TableCell>
-                      <TableCell className="max-w-[220px] truncate font-medium text-foreground">
-                        {row.name}
-                      </TableCell>
+                      <TableCell className="max-w-[220px] truncate font-medium text-foreground">{row.name}</TableCell>
                       <TableCell>
-                        <Badge variant="success">{row.status}</Badge>
+                        <Badge variant={statusToBadgeVariant(row.status)}>{row.status}</Badge>
                       </TableCell>
                       <TableCell className="text-muted-foreground">{row.qaLead}</TableCell>
                       <TableCell className="tabular-nums text-muted-foreground">
                         {row.epics} / {row.stories}
                       </TableCell>
                       <TableCell className="text-right tabular-nums text-foreground">
-                        {row.testsGenerated}
+                        {row.testsGenerated || DASH}
                       </TableCell>
                       <TableCell className="text-right tabular-nums text-foreground">{row.passRate}</TableCell>
                       <TableCell className="text-right tabular-nums font-medium text-red-500 dark:text-red-400">
@@ -382,38 +374,17 @@ export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPage
                         </Button>
                       </TableCell>
                       <TableCell className="text-right align-middle pr-4">
-                        <div className="flex justify-end gap-1">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="icon"
-                            className={ICON_ACTION}
-                            aria-label={`Open ${row.name}`}
-                            onClick={() => onOpenProject(rowToProject(row))}
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="icon"
-                            className={ICON_ACTION}
-                            aria-label={`Edit ${row.name}`}
-                            onClick={() => openEdit(row)}
-                          >
-                            <Pencil className="h-3.5 w-3.5" aria-hidden />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="icon"
-                            className={cn(ICON_ACTION, 'hover:text-destructive')}
-                            aria-label={`Delete ${row.name}`}
-                            onClick={() => setDeleteRow(row)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden />
-                          </Button>
-                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon"
+                          className={ICON_ACTION}
+                          title={`Open workflow for ${row.jiraProjectKey}`}
+                          aria-label={`Open ${row.name}`}
+                          onClick={() => onOpenProject(rowToProject(row))}
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+                        </Button>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -423,73 +394,6 @@ export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPage
           </CardContent>
         </Card>
       </div>
-
-      <Dialog open={editRow !== null} onOpenChange={(open) => !open && setEditRow(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Edit project</DialogTitle>
-            <DialogDescription>Update display fields for this row (demo — not persisted to a server).</DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-4 py-2">
-            <div className="space-y-2">
-              <label htmlFor="edit-project-name" className="text-sm font-medium text-foreground">
-                Project name
-              </label>
-              <input
-                id="edit-project-name"
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                className={cn(
-                  'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm',
-                  'ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
-                )}
-              />
-            </div>
-            <div className="space-y-2">
-              <label htmlFor="edit-qa-lead" className="text-sm font-medium text-foreground">
-                QA lead
-              </label>
-              <input
-                id="edit-qa-lead"
-                value={editQaLead}
-                onChange={(e) => setEditQaLead(e.target.value)}
-                className={cn(
-                  'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm',
-                  'ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
-                )}
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setEditRow(null)}>
-              Cancel
-            </Button>
-            <Button type="button" onClick={saveEdit} disabled={!editName.trim()}>
-              Save
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={deleteRow !== null} onOpenChange={(open) => !open && setDeleteRow(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Delete project?</DialogTitle>
-            <DialogDescription>
-              This removes <span className="font-medium text-foreground">{deleteRow?.name}</span> from the table.
-              Demo only — no backend call.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setDeleteRow(null)}>
-              Cancel
-            </Button>
-            <Button type="button" variant="destructive" onClick={confirmDelete}>
-              Delete
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

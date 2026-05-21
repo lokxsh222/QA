@@ -24,4 +24,6 @@ export interface Project {
   epics?: unknown[] | null;
   prdSections?: unknown[] | null;
   jiraPayload?: { syncStatus?: string } | null;
+  /** When opening workflow from a Jira project row (no workspace session yet). */
+  jiraProjectKey?: string | null;
 }
