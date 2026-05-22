@@ -17,8 +17,8 @@ import { cn } from '@/lib/utils';
 import { runGovernanceRefinement } from '@/workflow/runGovernanceRefinement';
 import {
   dimensionRowsForUi,
+  governanceSimpleOverallLabel,
   pickCoverageAnalysisFromHierarchy,
-  riskPresentationFromLevel,
 } from '@/lib/governanceCoverageUi';
 
 const ACCENT_BTN =
@@ -47,8 +47,11 @@ export function GovernanceStep({
   const coverage = useMemo(() => pickCoverageAnalysisFromHierarchy(bulkHierarchy), [bulkHierarchy]);
   const overallScore = coverage?.overall_score;
   const hasScores = typeof overallScore === 'number' && Number.isFinite(overallScore);
-  const risk = useMemo(() => riskPresentationFromLevel(coverage?.risk_level), [coverage?.risk_level]);
   const dimensionRows = useMemo(() => dimensionRowsForUi(coverage), [coverage]);
+  const overallLabel = useMemo(
+    () => (typeof overallScore === 'number' ? governanceSimpleOverallLabel(overallScore) : null),
+    [overallScore]
+  );
 
   const openRefine = () => {
     setDraftNote(storedNote);
@@ -78,7 +81,8 @@ export function GovernanceStep({
       <div className="space-y-1.5">
         <h3 className="text-lg font-semibold text-foreground tracking-tight">QA Governance</h3>
         <p className="text-xs text-muted-foreground leading-snug max-w-2xl">
-          LLM-backed coverage analysis of your story, intent plan, and generated feature files.
+          Nine governance dimensions including positive (happy-path) and negative testing, CLEAR design quality, and
+          cross-cutting areas. Detail scores below; the headline score is a weighted blend.
         </p>
         <div
           className={cn(
@@ -127,14 +131,18 @@ export function GovernanceStep({
                 </div>
                 <span className="text-xs font-semibold text-foreground tracking-tight">Overall Score</span>
               </div>
-              <div className="flex flex-1 flex-col items-center gap-1 sm:items-end">
+              <div className="flex flex-1 flex-col items-center gap-1.5 sm:items-end">
                 <div className="flex items-baseline gap-0.5 tabular-nums leading-none">
                   <span className="text-2xl font-bold tracking-tight text-[#e8c088] sm:text-3xl">
                     {overallScore}
                   </span>
                   <span className="text-sm font-semibold text-[#d4a574]/80">/100</span>
                 </div>
-                <p className={cn('text-center text-xs font-semibold sm:text-right', risk.className)}>{risk.label}</p>
+                {overallLabel ? (
+                  <p className={cn('text-center text-base sm:text-right w-full', overallLabel.className)}>
+                    {overallLabel.label}
+                  </p>
+                ) : null}
               </div>
             </div>
           ) : null}
@@ -149,9 +157,11 @@ export function GovernanceStep({
       >
         <CardContent className="p-4 sm:p-5">
           <div className="min-w-0">
-            <h4 className="text-sm font-semibold text-foreground tracking-tight mb-3">
-              Coverage dimensions
-            </h4>
+            <h4 className="text-sm font-semibold text-foreground tracking-tight mb-1">Coverage dimensions</h4>
+            <p className="text-[11px] text-muted-foreground leading-snug mb-3 max-w-3xl">
+              Each value is the model&apos;s 0–100 score for that governance area. Rows are ordered with the lowest scores
+              first.
+            </p>
 
             {dimensionRows.length === 0 ? (
               <p className="text-xs text-muted-foreground leading-snug">
