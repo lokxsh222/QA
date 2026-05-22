@@ -1,8 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, ExternalLink, Loader2, Plus } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, Fragment } from 'react';
+import { ChevronDown, ChevronRight, Download, ExternalLink, Loader2, Plus } from 'lucide-react';
 import type { Project } from '@shared/schema';
 import { fetchJiraProjects, fetchJiraProjectIssueCounts, type JiraProjectRow } from '@/api/jiraBrowse';
-import { fetchProjectDashboardMetrics, type ProjectDashboardMetrics } from '@/api/dashboard';
+import {
+  fetchProjectDashboardMetrics,
+  fetchProjectRunnerDashboardMetrics,
+  fetchStoryRunnerExecutions,
+  fetchExecutionReport,
+  type ProjectDashboardMetrics,
+  type ProjectRunnerDashboardMetrics,
+  type StoryRunnerExecutionRow,
+  type ExecutionReportPayload,
+} from '@/api/dashboard';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { WelcomeHeaderBar } from '@/components/WelcomeHeaderBar';
 import { Badge } from '@/components/ui/badge';
@@ -132,6 +141,153 @@ function downloadReport(row: ProjectTableRow) {
   URL.revokeObjectURL(url);
 }
 
+function triggerMarkdownDownload(filename: string, body: string) {
+  const blob = new Blob([body], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function runnerAccordionKey(projectKeyNorm: string, runnerGroup: string): string {
+  return `${projectKeyNorm}\0${runnerGroup}`;
+}
+
+function safeHtmlIdPart(s: string): string {
+  return s.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^[^a-zA-Z]+/, '') || 'x';
+}
+
+function storyExecutionGroupsForRunner(
+  all: StoryRunnerExecutionRow[],
+  pkNorm: string,
+  runnerGroup: string
+): [string, StoryRunnerExecutionRow[]][] {
+  const filtered = all.filter((e) => e.project_key === pkNorm && e.runner_group === runnerGroup);
+  const byStory = new Map<string, StoryRunnerExecutionRow[]>();
+  for (const e of filtered) {
+    const sk = (e.story_key || '').trim() || '—';
+    if (!byStory.has(sk)) byStory.set(sk, []);
+    byStory.get(sk)!.push(e);
+  }
+  for (const list of byStory.values()) {
+    list.sort((a, b) => {
+      const ta = a.run_at || a.finished_at || a.started_at || '';
+      const tb = b.run_at || b.finished_at || b.started_at || '';
+      return tb.localeCompare(ta);
+    });
+  }
+  return Array.from(byStory.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+function executionRunPassRate(row: StoryRunnerExecutionRow): number | null {
+  const t = row.total_tests;
+  if (!t) return null;
+  return Math.round((100 * row.passed_tests) / t);
+}
+
+function buildExecutionReportMarkdown(report: ExecutionReportPayload): string {
+  const truncNote: string[] = [];
+  if (report.stdout_truncated || report.stderr_truncated) {
+    truncNote.push(
+      `_Logs truncated server-side (max ${report.log_max_chars_applied} chars per stream). stdout_truncated=${report.stdout_truncated}, stderr_truncated=${report.stderr_truncated}_`
+    );
+  }
+  const testLines =
+    report.test_cases.length > 0
+      ? [
+          '',
+          '## Test cases',
+          '',
+          '| Name | Method | Endpoint | Status | Comments |',
+          '| --- | --- | --- | --- | --- |',
+          ...report.test_cases.map((tc) => {
+            const name = (tc.name || '').replace(/\|/g, '\\|');
+            const method = (tc.method || '').replace(/\|/g, '\\|');
+            const ep = (tc.endpoint || '').replace(/\|/g, '\\|');
+            const st = (tc.status || '').replace(/\|/g, '\\|');
+            const cm = (tc.comments || '').replace(/\|/g, '\\|');
+            return `| ${name} | ${method} | ${ep} | ${st} | ${cm} |`;
+          }),
+        ]
+      : ['', '_No test_case rows for this execution._', ''];
+
+  return [
+    `# QA execution report`,
+    '',
+    `**Generated:** ${new Date().toISOString()}`,
+    '',
+    ...truncNote,
+    '',
+    '| Field | Value |',
+    '| --- | --- |',
+    `| execution_uid | ${report.execution_uid} |`,
+    `| project_key | ${report.project_key || DASH} |`,
+    `| story_key | ${report.story_key || DASH} |`,
+    `| story_summary | ${(report.story_summary || '').replace(/\|/g, '\\|') || DASH} |`,
+    `| user | ${report.runner_display_name} |`,
+    `| runner_group | ${report.runner_group} |`,
+    `| jira account id | ${report.runner_account_id || DASH} |`,
+    `| started_at | ${report.started_at || DASH} |`,
+    `| finished_at | ${report.finished_at || DASH} |`,
+    `| duration_ms | ${report.duration_ms != null ? String(report.duration_ms) : DASH} |`,
+    `| returncode | ${report.returncode != null ? String(report.returncode) : DASH} |`,
+    `| api_base_url | ${report.api_base_url || DASH} |`,
+    `| request_id | ${report.request_id || DASH} |`,
+    `| task_id | ${report.task_id || DASH} |`,
+    `| thread_id | ${report.thread_id || DASH} |`,
+    ...testLines,
+    '',
+    '## stdout',
+    '',
+    '```text',
+    report.stdout || '(empty)',
+    '```',
+    '',
+    '## stderr',
+    '',
+    '```text',
+    report.stderr || '(empty)',
+    '```',
+    '',
+  ].join('\n');
+}
+
+async function downloadExecutionReportFile(executionUid: string) {
+  const report = await fetchExecutionReport(executionUid);
+  const body = buildExecutionReportMarkdown(report);
+  const pk = (report.project_key || 'project').replace(/[^\w-]/g, '') || 'project';
+  const sk = (report.story_key || 'story').replace(/[^\w-]/g, '') || 'story';
+  const uid = executionUid.replace(/[^\w-]/g, '') || 'run';
+  triggerMarkdownDownload(`${pk}-${sk}-${uid}.md`, body);
+}
+
+async function downloadAllRunnerExecutionsWithLogs(
+  projectKeyNorm: string,
+  rowsForRunner: StoryRunnerExecutionRow[]
+) {
+  const uids = [...new Set(rowsForRunner.map((r) => r.execution_uid).filter(Boolean))];
+  if (!uids.length) {
+    throw new Error('No executions to download for this user.');
+  }
+  const parts = await poolMap(uids, 3, async (uid) => {
+    try {
+      const report = await fetchExecutionReport(uid);
+      return buildExecutionReportMarkdown(report);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return `# execution_uid ${uid}\n\n_Error loading report: ${msg}_\n`;
+    }
+  });
+  const body = parts.join('\n\n---\n\n');
+  const safeProj = projectKeyNorm.replace(/[^\w-]/g, '') || 'project';
+  triggerMarkdownDownload(`${safeProj}-runner-all-executions.md`, body);
+}
+
 const NEW_PROJECT_BTN =
   'border-[#d4a574] text-[#d4a574] bg-transparent hover:bg-[#d4a574]/10 hover:text-[#e8c088] dark:border-[#d4a574] dark:text-[#e8c088]';
 
@@ -155,6 +311,12 @@ export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPage
   const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [runnerMetrics, setRunnerMetrics] = useState<ProjectRunnerDashboardMetrics[]>([]);
+  const [storyExecRows, setStoryExecRows] = useState<StoryRunnerExecutionRow[]>([]);
+  const [runnerLoading, setRunnerLoading] = useState(false);
+  const [runnerLoadError, setRunnerLoadError] = useState('');
+  const [storyExecLoadError, setStoryExecLoadError] = useState('');
+  const [expandedRunnerKeys, setExpandedRunnerKeys] = useState<Set<string>>(() => new Set());
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -224,6 +386,65 @@ export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPage
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  const selectedProjectKeys = useMemo(() => {
+    const keys: string[] = [];
+    for (const row of rows) {
+      if (selectedIds.has(row.id)) {
+        const k = row.jiraProjectKey.trim();
+        if (k) keys.push(k);
+      }
+    }
+    return keys;
+  }, [rows, selectedIds]);
+
+  const selectedProjectsQueryKey = selectedProjectKeys.join('|');
+
+  useEffect(() => {
+    if (selectedProjectKeys.length === 0) {
+      setRunnerMetrics([]);
+      setStoryExecRows([]);
+      setRunnerLoadError('');
+      setStoryExecLoadError('');
+      setRunnerLoading(false);
+      setExpandedRunnerKeys(new Set());
+      return;
+    }
+    let cancelled = false;
+    setRunnerLoading(true);
+    setRunnerLoadError('');
+    setStoryExecLoadError('');
+    setRunnerMetrics([]);
+    setStoryExecRows([]);
+    void (async () => {
+      const settled = await Promise.allSettled([
+        fetchProjectRunnerDashboardMetrics(selectedProjectKeys),
+        fetchStoryRunnerExecutions(selectedProjectKeys),
+      ]);
+      if (cancelled) return;
+      const [rMetrics, rStory] = settled;
+      if (rMetrics.status === 'fulfilled') {
+        setRunnerMetrics(rMetrics.value);
+      } else {
+        setRunnerMetrics([]);
+        setRunnerLoadError(
+          rMetrics.reason instanceof Error ? rMetrics.reason.message : 'Failed to load user-level metrics'
+        );
+      }
+      if (rStory.status === 'fulfilled') {
+        setStoryExecRows(rStory.value);
+      } else {
+        setStoryExecRows([]);
+        setStoryExecLoadError(
+          rStory.reason instanceof Error ? rStory.reason.message : 'Failed to load story-level executions'
+        );
+      }
+      setRunnerLoading(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProjectsQueryKey]);
 
   const allIds = useMemo(() => rows.map((r) => r.id), [rows]);
   const allSelected = rows.length > 0 && allIds.every((id) => selectedIds.has(id));
@@ -393,6 +614,283 @@ export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPage
             </div>
           </CardContent>
         </Card>
+
+        {selectedProjectKeys.length > 0 ? (
+          <div className="space-y-8">
+            <div className="space-y-1 border-t border-border/60 pt-6 dark:border-border">
+              <h3 className="text-lg font-semibold tracking-tight text-foreground">User-level activity</h3>
+              <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
+                Runs and tests attributed to the Jira profile used during DB upload. Click a user row to expand per-story
+                runs and each execution; per-run downloads include stdout/stderr from the database. Open bug counts stay
+                on the project table above; per-runner bugs are not shown here.
+              </p>
+            </div>
+            {runnerLoadError || storyExecLoadError ? (
+              <p className="text-sm text-destructive">
+                {[runnerLoadError, storyExecLoadError].filter(Boolean).join(' ')}
+              </p>
+            ) : null}
+            {runnerLoading ? (
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                Loading user-level metrics…
+              </div>
+            ) : null}
+            {selectedProjectKeys.map((pk) => {
+              const pkNorm = pk.trim().toUpperCase();
+              const blockRows = runnerMetrics.filter((m) => m.project_key === pkNorm);
+              return (
+                <Card
+                  key={pkNorm}
+                  className={cn('overflow-hidden border-border/60 shadow-sm dark:border-border')}
+                >
+                  <CardContent className="space-y-3 p-4 sm:p-6">
+                    <h4 className="text-base font-semibold text-foreground">Project {pk}</h4>
+                    <div className="w-full overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow className="border-border/50 bg-muted/30 hover:bg-transparent dark:border-border dark:bg-white/[0.04]">
+                            <TableHead>User</TableHead>
+                            <TableHead className="text-right tabular-nums">User stories run</TableHead>
+                            <TableHead className="text-right tabular-nums">Tests generated</TableHead>
+                            <TableHead className="text-right tabular-nums">Pass rate</TableHead>
+                            <TableHead>Last ran at</TableHead>
+                            <TableHead className="text-center">Execution reports</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {!runnerLoading && blockRows.length === 0 ? (
+                            <TableRow>
+                              <TableCell
+                                colSpan={6}
+                                className="py-10 text-center text-sm text-muted-foreground"
+                              >
+                                No uploaded QA runs for this project yet (or runner was not recorded on older
+                                uploads).
+                              </TableCell>
+                            </TableRow>
+                          ) : null}
+                          {blockRows.map((m) => {
+                            const rowsForRunner = storyExecRows.filter(
+                              (e) => e.project_key === pkNorm && e.runner_group === m.runner_group
+                            );
+                            const storyGroups = storyExecutionGroupsForRunner(
+                              storyExecRows,
+                              pkNorm,
+                              m.runner_group
+                            );
+                            const accKey = runnerAccordionKey(pkNorm, m.runner_group);
+                            const expanded = expandedRunnerKeys.has(accKey);
+                            const detailsId = `runner-details-${safeHtmlIdPart(pkNorm)}-${safeHtmlIdPart(m.runner_group)}`;
+                            return (
+                              <Fragment key={`${m.project_key}:${m.runner_group}`}>
+                                <TableRow
+                                  className={cn(
+                                    'dark:border-border',
+                                    'cursor-pointer select-none hover:bg-muted/40 dark:hover:bg-white/[0.06]',
+                                    expanded && 'bg-muted/25 dark:bg-white/[0.04]'
+                                  )}
+                                  tabIndex={0}
+                                  aria-expanded={expanded}
+                                  aria-controls={detailsId}
+                                  onClick={() => {
+                                    setExpandedRunnerKeys((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(accKey)) next.delete(accKey);
+                                      else next.add(accKey);
+                                      return next;
+                                    });
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      setExpandedRunnerKeys((prev) => {
+                                        const next = new Set(prev);
+                                        if (next.has(accKey)) next.delete(accKey);
+                                        else next.add(accKey);
+                                        return next;
+                                      });
+                                    }
+                                  }}
+                                >
+                                  <TableCell className="max-w-[220px] font-medium text-foreground">
+                                    <span className="inline-flex min-w-0 items-center gap-2">
+                                      {expanded ? (
+                                        <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                                      ) : (
+                                        <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                                      )}
+                                      <span className="truncate">{m.runner_display_name}</span>
+                                    </span>
+                                  </TableCell>
+                                  <TableCell className="text-right tabular-nums text-muted-foreground">
+                                    {m.stories_run}
+                                  </TableCell>
+                                  <TableCell className="text-right tabular-nums text-foreground">
+                                    {m.tests_generated || DASH}
+                                  </TableCell>
+                                  <TableCell className="text-right tabular-nums text-foreground">
+                                    {m.pass_rate_pct != null && m.pass_rate_pct >= 0
+                                      ? `${m.pass_rate_pct}%`
+                                      : DASH}
+                                  </TableCell>
+                                  <TableCell className="tabular-nums text-muted-foreground">
+                                    {m.last_execution_at ? formatLastExecution(m.last_execution_at) : DASH}
+                                  </TableCell>
+                                  <TableCell
+                                    className="text-center align-middle"
+                                    onClick={(e) => e.stopPropagation()}
+                                    onKeyDown={(e) => e.stopPropagation()}
+                                  >
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-8 gap-1.5 border-border/70 bg-background/50 px-2.5 font-normal hover:bg-muted/60 dark:border-border"
+                                      title="Download one Markdown file per execution, including stdout/stderr"
+                                      onClick={() => {
+                                        void (async () => {
+                                          try {
+                                            await downloadAllRunnerExecutionsWithLogs(pkNorm, rowsForRunner);
+                                          } catch (e) {
+                                            window.alert(
+                                              e instanceof Error ? e.message : 'Failed to download reports'
+                                            );
+                                          }
+                                        })();
+                                      }}
+                                    >
+                                      <Download className="h-3.5 w-3.5" aria-hidden />
+                                      Download all
+                                    </Button>
+                                  </TableCell>
+                                </TableRow>
+                                {expanded ? (
+                                  <TableRow className="dark:border-border">
+                                    <TableCell
+                                      id={detailsId}
+                                      colSpan={6}
+                                      className="border-t-0 bg-muted/20 p-3 dark:bg-white/[0.03]"
+                                    >
+                                      {storyGroups.length === 0 ? (
+                                        <p className="text-xs text-muted-foreground">
+                                          No per-story execution rows returned. If you expect history here, confirm
+                                          QA DB uploads recorded runner identity and Jira story keys.
+                                        </p>
+                                      ) : (
+                                        <div className="space-y-5">
+                                          {storyGroups.map(([storyKey, execs]) => {
+                                            const summary = (execs[0]?.story_summary || '').trim();
+                                            const label =
+                                              storyKey === '—'
+                                                ? 'Unknown story'
+                                                : summary
+                                                  ? `${storyKey} — ${summary}`
+                                                  : storyKey;
+                                            return (
+                                              <div key={`${m.runner_group}:${storyKey}`} className="space-y-2">
+                                                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                                                  User story
+                                                </p>
+                                                <p className="text-sm font-medium text-foreground">{label}</p>
+                                                <div className="overflow-x-auto rounded-md border border-border/60 dark:border-border">
+                                                  <Table>
+                                                    <TableHeader>
+                                                      <TableRow className="bg-muted/40 hover:bg-transparent dark:bg-white/[0.06]">
+                                                        <TableHead className="text-xs">Ran at</TableHead>
+                                                        <TableHead className="text-right text-xs tabular-nums">
+                                                          Pass / total
+                                                        </TableHead>
+                                                        <TableHead className="text-right text-xs tabular-nums">
+                                                          Pass rate
+                                                        </TableHead>
+                                                        <TableHead className="text-xs">Return</TableHead>
+                                                        <TableHead className="max-w-[200px] text-xs">
+                                                          execution_uid
+                                                        </TableHead>
+                                                        <TableHead className="text-center text-xs">Report</TableHead>
+                                                      </TableRow>
+                                                    </TableHeader>
+                                                    <TableBody>
+                                                      {execs.map((ex) => {
+                                                        const pr = executionRunPassRate(ex);
+                                                        return (
+                                                          <TableRow key={ex.execution_uid}>
+                                                            <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                                                              {ex.run_at
+                                                                ? formatLastExecution(ex.run_at)
+                                                                : ex.finished_at
+                                                                  ? formatLastExecution(ex.finished_at)
+                                                                  : DASH}
+                                                            </TableCell>
+                                                            <TableCell className="text-right text-xs tabular-nums text-foreground">
+                                                              {ex.passed_tests} / {ex.total_tests}
+                                                            </TableCell>
+                                                            <TableCell className="text-right text-xs tabular-nums text-foreground">
+                                                              {pr != null && pr >= 0 ? `${pr}%` : DASH}
+                                                            </TableCell>
+                                                            <TableCell className="text-xs tabular-nums text-muted-foreground">
+                                                              {ex.returncode != null ? String(ex.returncode) : DASH}
+                                                            </TableCell>
+                                                            <TableCell
+                                                              className="max-w-[220px] truncate font-mono text-xs text-muted-foreground"
+                                                              title={ex.execution_uid}
+                                                            >
+                                                              {ex.execution_uid}
+                                                            </TableCell>
+                                                            <TableCell className="text-center align-middle">
+                                                              <Button
+                                                                type="button"
+                                                                variant="outline"
+                                                                size="sm"
+                                                                className="h-7 gap-1 border-border/70 bg-background/50 px-2 text-xs font-normal hover:bg-muted/60 dark:border-border"
+                                                                title="Download Markdown with stdout/stderr for this run"
+                                                                onClick={() => {
+                                                                  void (async () => {
+                                                                    try {
+                                                                      await downloadExecutionReportFile(
+                                                                        ex.execution_uid
+                                                                      );
+                                                                    } catch (e) {
+                                                                      window.alert(
+                                                                        e instanceof Error
+                                                                          ? e.message
+                                                                          : 'Failed to download report'
+                                                                      );
+                                                                    }
+                                                                  })();
+                                                                }}
+                                                              >
+                                                                <Download className="h-3 w-3" aria-hidden />
+                                                                Download
+                                                              </Button>
+                                                            </TableCell>
+                                                          </TableRow>
+                                                        );
+                                                      })}
+                                                    </TableBody>
+                                                  </Table>
+                                                </div>
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </TableCell>
+                                  </TableRow>
+                                ) : null}
+                              </Fragment>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
     </div>
   );

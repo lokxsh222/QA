@@ -40,6 +40,7 @@ import { fetchLatestReport } from '@/api/reports';
 import { streamRunTests } from '@/api/runTests';
 import { fetchJiraLinkedBugs, postJiraIssueComment, type JiraLinkedBugRow } from '@/api/jiraBrowse';
 import { uploadQaDataToDatabase, uploadXrayReport } from '@/api/publish';
+import { fetchJiraMyself } from '@/api/jiraUser';
 import {
   aggregateScenarioStats,
   applyBehaveReportScenarioPatch,
@@ -1483,10 +1484,23 @@ export function RetestSignoffStep({
           'This story has no completed test execution in hierarchy to publish. Run tests in step 5 so Behave totals exist on the story.'
         );
       }
+      let runnerAccountId: string | undefined;
+      let runnerDisplayName: string | undefined;
+      if (jiraAccessToken?.trim()) {
+        try {
+          const me = await fetchJiraMyself(jiraAccessToken);
+          if (typeof me.accountId === 'string' && me.accountId.trim()) runnerAccountId = me.accountId.trim();
+          if (typeof me.displayName === 'string' && me.displayName.trim()) runnerDisplayName = me.displayName.trim();
+        } catch {
+          /* runner attribution is best-effort */
+        }
+      }
       await uploadQaDataToDatabase({
         sessionId,
         accessToken: jiraAccessToken,
         issueKeys: [storyKey],
+        runnerAccountId,
+        runnerDisplayName,
       });
       await uploadXrayReport({
         sessionId,

@@ -2,6 +2,7 @@ import { apiUrl } from '@/apiBase';
 
 /** Shape from `GET /rest/api/3/myself` (proxied as `GET /api/qa/jira/test/me`). */
 export interface JiraMyself {
+  accountId?: string;
   displayName?: string;
   emailAddress?: string;
   avatarUrls?: Record<string, string>;

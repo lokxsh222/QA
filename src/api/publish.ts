@@ -76,6 +76,8 @@ export async function uploadQaDataToDatabase(opts: {
   accessToken: string | null;
   issueKey?: string | null;
   issueKeys?: string[] | null;
+  runnerAccountId?: string | null;
+  runnerDisplayName?: string | null;
 }): Promise<unknown> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (opts.accessToken) headers.Authorization = `Bearer ${opts.accessToken}`;
@@ -85,6 +87,10 @@ export async function uploadQaDataToDatabase(opts: {
   } else if (opts.issueKey) {
     body.issue_key = opts.issueKey;
   }
+  const ra = (opts.runnerAccountId || '').trim();
+  const rd = (opts.runnerDisplayName || '').trim();
+  if (ra) body.runner_account_id = ra;
+  if (rd) body.runner_display_name = rd;
   const resp = await fetch(apiUrl('/api/qa/upload'), {
     method: 'POST',
     headers,
