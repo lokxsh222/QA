@@ -1018,7 +1018,7 @@ def getDeploymentTargetsByBranch(String branch) {
         ],
         [
             environment: 'qa',
-            resourceGroup: 'rg-dev-centralus',
+            resourceGroup: 'rg-phtnai-aks-qa',
             acrName: 'phtnaiaks',
             acrCredentialsId: 'azure-acr-credentials-aks'
         ],
