@@ -205,6 +205,18 @@ pipeline {
                 }
             }
         }
+
+        stage('Verify nginx AKS routes') {
+            steps {
+                script {
+                    echo "🔍 Verifying /qa-agent-frontend ingress routes in built image..."
+                    sh """
+                        chmod +x scripts/verify-nginx-aks-routes.sh
+                        scripts/verify-nginx-aks-routes.sh ${env.DOCKER_FULL_IMAGE_NAME}
+                    """
+                }
+            }
+        }
         
         stage('Test') {
             when {
@@ -373,32 +385,31 @@ pipeline {
             }
         }
         
-        /*stage('Health Check') {
-                    when {
-                        expression { 
-                            return env.APP_URL != null
-                        }
-                    }
-                    options {
-                        timeout(time: 1, unit: 'MINUTES')
-                    }
-                    steps {
-                        script {
-                            echo "🏥 Performing health check..."
-                            
-                            retry(5) {
-                                sleep(time: 10, unit: 'SECONDS')
-                                sh """
-                                    curl -f -s -o /dev/null -w "%{http_code}" --max-time 10 ${env.APP_URL}/health || \
-                                    curl -f -s -o /dev/null -w "%{http_code}" --max-time 10 ${env.APP_URL}/ || \
-                                    exit 1
-                                """
-                            }
-                            
-                            echo "✅ Health check passed!"
-                        }
-                    }
+        stage('Health Check') {
+            when {
+                expression {
+                    return env.APP_URL != null
                 }
+            }
+            options {
+                timeout(time: 2, unit: 'MINUTES')
+            }
+            steps {
+                script {
+                    echo "🏥 Performing health check (ACA + AKS path prefixes)..."
+                    retry(5) {
+                        sleep(time: 10, unit: 'SECONDS')
+                        sh """
+                            curl -fsS --max-time 10 "${env.APP_URL}/qa-agent-frontend/health" | grep -q '"status":"ok"' || \
+                            curl -fsS --max-time 10 "${env.APP_URL}/healthz" | grep -q ok || \
+                            curl -fsS -o /dev/null --max-time 10 "${env.APP_URL}/frontend/" || \
+                            exit 1
+                        """
+                    }
+                    echo "✅ Health check passed!"
+                }
+            }
+        }
         
         /*stage('Smoke Tests') {
             when {
