@@ -48,6 +48,8 @@ interface OrchestrationState {
   bulkHierarchy: unknown[];
   stats: { features: string; scenarios: string; steps: string };
   jiraProjectKey: string;
+  /** Jira Cloud site origin from `/api/jira/projects` or PAT (e.g. https://acme.atlassian.net). */
+  jiraSiteUrl: string;
   jiraEpicKeys: string[];
   jiraEpicOptions: JiraEpicRow[];
   jiraStories: JiraStoryRow[];
@@ -73,6 +75,7 @@ interface OrchestrationState {
   setBulkHierarchy: (h: unknown[]) => void;
   setStats: (s: { features: string; scenarios: string; steps: string }) => void;
   setJiraProjectKey: (k: string) => void;
+  setJiraSiteUrl: (url: string | null) => void;
   setJiraEpicKeys: (keys: string[]) => void;
   setJiraEpicOptions: (epics: JiraEpicRow[]) => void;
   setJiraStories: (rows: JiraStoryRow[]) => void;
@@ -95,6 +98,7 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
   bulkHierarchy: [],
   stats: { ...defaultStats },
   jiraProjectKey: '',
+  jiraSiteUrl: '',
   jiraEpicKeys: [],
   jiraEpicOptions: [],
   jiraStories: [],
@@ -176,6 +180,7 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
   setBulkHierarchy: (h) => set({ bulkHierarchy: Array.isArray(h) ? h : [] }),
   setStats: (s) => set({ stats: s }),
   setJiraProjectKey: (k) => set({ jiraProjectKey: k }),
+  setJiraSiteUrl: (url) => set({ jiraSiteUrl: (url || '').trim() }),
   setJiraEpicKeys: (keys) => set({ jiraEpicKeys: keys }),
   setJiraEpicOptions: (epics) => set({ jiraEpicOptions: epics }),
   setJiraStories: (rows) => set({ jiraStories: rows }),

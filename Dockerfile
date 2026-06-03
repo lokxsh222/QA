@@ -43,7 +43,7 @@ COPY --from=build /app/dist/ /usr/share/nginx/html/frontend/
 ENV RUNTIME_CONFIG_PATH=/usr/share/nginx/html/frontend/api-runtime-config.json
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
+    CMD curl -fsS http://127.0.0.1:8080/qa-agent-frontend/health || exit 1
 
 EXPOSE 8080
 

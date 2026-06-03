@@ -223,6 +223,7 @@ function ExecutionSetupStep({
                     projectId: v === PROJECT_NONE ? '' : v,
                     sprint: '',
                     feature: '',
+                    primaryJiraBoardId: null,
                   })
                 }
               >
@@ -372,6 +373,7 @@ export function ExecuteWorkflowView({
   const jiraEpicOptions = useOrchestrationStore((s) => s.jiraEpicOptions);
   const setJiraEpicOptions = useOrchestrationStore((s) => s.setJiraEpicOptions);
   const setJiraStories = useOrchestrationStore((s) => s.setJiraStories);
+  const setJiraSiteUrl = useOrchestrationStore((s) => s.setJiraSiteUrl);
 
   const [jiraProjectOptions, setJiraProjectOptions] = useState<{ key: string; name: string }[]>([]);
   const [jiraListErr, setJiraListErr] = useState('');
@@ -379,6 +381,7 @@ export function ExecuteWorkflowView({
 
   const jiraProjectKey = useWizardStore((s) => s.executionSetup.projectId);
   const executionFeature = useWizardStore((s) => s.executionSetup.feature);
+  const updateExecutionSetup = useWizardStore((s) => s.updateExecutionSetup);
 
   const [jiraActiveSprints, setJiraActiveSprints] = useState<JiraActiveSprintRow[]>([]);
   const [sprintLoading, setSprintLoading] = useState(false);
@@ -392,16 +395,23 @@ export function ExecuteWorkflowView({
     if (!jiraProjectKey || jiraProjectKey === PROJECT_NONE) {
       setJiraActiveSprints([]);
       setSprintLoading(false);
+      updateExecutionSetup({ primaryJiraBoardId: null });
       return;
     }
     let cancelled = false;
     setSprintLoading(true);
     (async () => {
       try {
-        const { sprints } = await fetchJiraActiveSprints(jiraProjectKey, token);
-        if (!cancelled) setJiraActiveSprints(sprints);
+        const { sprints, primaryBoardId } = await fetchJiraActiveSprints(jiraProjectKey, token);
+        if (!cancelled) {
+          setJiraActiveSprints(sprints);
+          updateExecutionSetup({ primaryJiraBoardId: primaryBoardId });
+        }
       } catch {
-        if (!cancelled) setJiraActiveSprints([]);
+        if (!cancelled) {
+          setJiraActiveSprints([]);
+          updateExecutionSetup({ primaryJiraBoardId: null });
+        }
       } finally {
         if (!cancelled) setSprintLoading(false);
       }
@@ -409,20 +419,22 @@ export function ExecuteWorkflowView({
     return () => {
       cancelled = true;
     };
-  }, [jiraProjectKey, token]);
+  }, [jiraProjectKey, token, updateExecutionSetup]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const { projects } = await fetchJiraProjects(token);
+        const { projects, jiraSiteUrl } = await fetchJiraProjects(token);
         if (!cancelled) {
           setJiraProjectOptions(projects.map((p) => ({ key: p.key, name: p.name || p.key })));
+          setJiraSiteUrl(jiraSiteUrl);
           setJiraListErr('');
         }
       } catch (e) {
         if (!cancelled) {
           setJiraProjectOptions([]);
+          setJiraSiteUrl(null);
           setJiraListErr(e instanceof Error ? e.message : String(e));
         }
       }

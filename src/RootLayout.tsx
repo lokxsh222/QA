@@ -209,6 +209,7 @@ export function RootLayout() {
         projectId: jiraKey,
         feature: '',
         sprint: '',
+        primaryJiraBoardId: null,
       });
       useWizardStore.getState().updateProjectSetup({
         name: (project.name || jiraKey).trim(),
@@ -235,6 +236,13 @@ export function RootLayout() {
       description: project.description || '',
     });
     useWizardStore.getState().resumeExistingProject(sessionWorkspace, step);
+    const resumeJiraKey = (project.jiraProjectKey || '').trim();
+    if (resumeJiraKey) {
+      useWizardStore.getState().updateExecutionSetup({
+        projectId: resumeJiraKey,
+        primaryJiraBoardId: null,
+      });
+    }
     navigate(`/workflow/${encodeURIComponent(sessionWorkspace)}`);
   };
 
@@ -258,7 +266,7 @@ export function RootLayout() {
             className="sticky top-0 z-10 border-b border-amber-500/35 bg-amber-950/40 px-4 py-2 text-center text-sm text-amber-100"
             role="status"
           >
-            QA Agent backend is not reachable at <code className="text-xs">/health</code>. Start the BFF or check the
+            QA Agent backend is not reachable at <code className="text-xs">/qa-agent-backend/health</code>. Start the BFF or check the
             Vite proxy / <code className="text-xs">VITE_API_BASE</code>.
           </div>
         ) : null}

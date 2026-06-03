@@ -17,12 +17,14 @@ export interface ExecutionSetupForm {
   sprint: string;
   /** Feature / epic slice under the sprint (mock values). */
   feature: string;
+  /** First Scrum board id from `/sprints/active` — for team-managed Jira `/c/projects/.../boards/{id}` links. */
+  primaryJiraBoardId: number | null;
 }
 
 interface WizardState {
   projectId: string | null;
   projectSetup: ProjectSetup;
-  /** Current Execute Workflow step (1–6). */
+  /** Current Execute Workflow step (1–7). */
   workflowStep: number;
   executionSetup: ExecutionSetupForm;
   /** Notes from Governance “Refine & Regenerate” (for API / regeneration). */
@@ -52,6 +54,7 @@ const defaultExecutionSetup = (): ExecutionSetupForm => ({
   browser: 'Chromium',
   sprint: '',
   feature: '',
+  primaryJiraBoardId: null,
 });
 
 export const useWizardStore = create<WizardState>((set) => ({
@@ -78,7 +81,8 @@ export const useWizardStore = create<WizardState>((set) => ({
     set({
       projectId: id,
       workflowStep: normalizeStoredWorkflowStep(Number(step) || 1),
-      executionSetup: { ...defaultExecutionSetup(), projectId: id },
+      /** Workspace id must not be written to `executionSetup.projectId` (that field is the Jira project key). */
+      executionSetup: defaultExecutionSetup(),
       governanceRefinementNote: '',
       pendingRevealGenerateTestTree: false,
     }),

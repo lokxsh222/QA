@@ -7,8 +7,8 @@ export const WORKFLOW_STEP_LABELS = [
   'Generate Test Cases',
   'Governance',
   'Execute',
-  'Retest & Sign-off',
   'Run Retest',
+  'QA Sign Off',
 ] as const;
 
 export type WorkflowStepIndex = 1 | 2 | 3 | 4 | 5 | 6 | 7;

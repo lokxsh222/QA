@@ -4,6 +4,7 @@ import {
   ChevronRight,
   ChevronUp,
   CircleCheck,
+  ExternalLink,
   Loader2,
   RotateCcw,
   Upload,
@@ -19,8 +20,15 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
+import {
+  jiraIssueBrowseUrl,
+  jiraSoftwareProjectBoardUrl,
+  looksLikeJiraProjectKey,
+  projectKeyFromIssueKey,
+} from '@/lib/jiraLinks';
 import { apiUrl, bffAbsoluteUrl } from '@/apiBase';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
+import { useWizardStore } from '@/store/wizardStore';
 import { streamRunTests } from '@/api/runTests';
 import { fetchLatestReport } from '@/api/reports';
 import {
@@ -44,6 +52,7 @@ import { createScenarioParser, buildScenarioLabel } from '@/lib/behaveStreamScen
 import { completedStoryIdsForRun } from '@/lib/storyKeysEligible';
 import { publishFailedBugsToJira } from '@/api/publish';
 import { resolveStoryTestingUrl } from '@/lib/testingUrl';
+import { fetchJiraActiveSprints, pickJiraPrimaryBoardId } from '@/api/jiraBrowse';
 
 const ACCENT_BTN =
   'bg-[#d4a574] text-[#1a1a1a] hover:bg-[#c49a6c] dark:bg-[#d4a574] dark:text-[#1a1a1a] font-semibold';
@@ -269,10 +278,16 @@ export function ExecuteTestSuiteStep({
   const bulkHierarchy = useOrchestrationStore((s) => s.bulkHierarchy);
   const primaryJiraIssueKey = useOrchestrationStore((s) => s.primaryJiraIssueKey);
   const jiraAccessToken = useOrchestrationStore((s) => s.jiraAccessToken);
+  const jiraSiteUrl = useOrchestrationStore((s) => s.jiraSiteUrl);
   const stats = useOrchestrationStore((s) => s.stats);
   const reportData = useOrchestrationStore((s) => s.reportData);
   const setReportData = useOrchestrationStore((s) => s.setReportData);
   const setBulkHierarchy = useOrchestrationStore((s) => s.setBulkHierarchy);
+
+  const wizardProjectId = useWizardStore((s) => s.executionSetup.projectId);
+  /** Epic scope from Execution Setup (Jira epic issue key when narrowed). */
+  const wizardEpicKey = useWizardStore((s) => s.executionSetup.feature);
+  const wizardPrimaryJiraBoardId = useWizardStore((s) => s.executionSetup.primaryJiraBoardId);
 
   /** Same keys the user generated tests for in step 3 (`completed` in hierarchy); else primary Jira key fallback. */
   const storiesGeneratedForRun = useMemo(() => {
@@ -406,6 +421,78 @@ export function ExecuteTestSuiteStep({
     () => (storiesGeneratedForRun[0] || (primaryJiraIssueKey || '').trim()),
     [storiesGeneratedForRun, primaryJiraIssueKey]
   );
+
+  const effectiveJiraProjectKey = useMemo(() => {
+    const raw = (wizardProjectId || '').trim();
+    const fromWizard = raw && raw !== '_none' && looksLikeJiraProjectKey(raw) ? raw : '';
+    const fromStory = projectKeyFromIssueKey((resolvedRunStoryId || '').trim()) || '';
+    return fromWizard || fromStory;
+  }, [wizardProjectId, resolvedRunStoryId]);
+
+  const boardIdFromWizard = useMemo(() => {
+    const raw = (wizardProjectId || '').trim();
+    if (!raw || raw === '_none' || !looksLikeJiraProjectKey(raw)) return null;
+    const b = wizardPrimaryJiraBoardId;
+    return typeof b === 'number' && Number.isFinite(b) && b > 0 ? b : null;
+  }, [wizardProjectId, wizardPrimaryJiraBoardId]);
+
+  const [lazyJiraBoardId, setLazyJiraBoardId] = useState<number | null>(null);
+
+  useEffect(() => {
+    const epic = (wizardEpicKey || '').trim();
+    if (epic && projectKeyFromIssueKey(epic)) {
+      setLazyJiraBoardId(null);
+      return;
+    }
+    if (boardIdFromWizard != null) {
+      setLazyJiraBoardId(null);
+      return;
+    }
+    const envRaw = import.meta.env.VITE_JIRA_SITE_URL;
+    const envSite = typeof envRaw === 'string' ? envRaw.trim().replace(/\/$/, '') : '';
+    const site = ((jiraSiteUrl || '').trim().replace(/\/$/, '') || envSite).trim();
+    const pk = effectiveJiraProjectKey;
+    if (!site || !pk) {
+      setLazyJiraBoardId(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const { primaryBoardId, sprints } = await fetchJiraActiveSprints(pk, jiraAccessToken);
+        const board = pickJiraPrimaryBoardId(primaryBoardId, sprints);
+        if (!cancelled) setLazyJiraBoardId(board);
+      } catch {
+        if (!cancelled) setLazyJiraBoardId(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [boardIdFromWizard, jiraSiteUrl, jiraAccessToken, effectiveJiraProjectKey, wizardEpicKey]);
+
+  const jiraExternalLink = useMemo(() => {
+    const envRaw = import.meta.env.VITE_JIRA_SITE_URL;
+    const envSite = typeof envRaw === 'string' ? envRaw.trim().replace(/\/$/, '') : '';
+    const site = ((jiraSiteUrl || '').trim().replace(/\/$/, '') || envSite).trim();
+    if (!site) return null;
+    const epic = (wizardEpicKey || '').trim();
+    if (epic && projectKeyFromIssueKey(epic)) {
+      return {
+        href: jiraIssueBrowseUrl(site, epic),
+        title: 'Open the selected epic in Jira in a new tab',
+        label: 'Go to Jira Epic',
+      } as const;
+    }
+    const key = effectiveJiraProjectKey;
+    if (!key) return null;
+    const boardId = boardIdFromWizard ?? lazyJiraBoardId;
+    return {
+      href: jiraSoftwareProjectBoardUrl(site, key, boardId),
+      title: 'Open this project in Jira in a new tab',
+      label: 'Go to Jira Project',
+    } as const;
+  }, [jiraSiteUrl, wizardEpicKey, effectiveJiraProjectKey, boardIdFromWizard, lazyJiraBoardId]);
 
   const statsScenarioTotal = useMemo(() => {
     const n = parseInt(String(stats.scenarios).replace(/\D/g, ''), 10);
@@ -1562,7 +1649,7 @@ export function ExecuteTestSuiteStep({
 
       {publishPhase !== 'success' && (
         <div className="flex flex-col gap-3 sm:justify-start">
-          <div className="flex justify-center sm:justify-start">
+          <div className="flex flex-wrap items-center justify-center gap-3 sm:justify-start">
             <Button
               type="button"
               className={cn('gap-2 h-11 px-8 rounded-xl font-semibold shadow-sm', ACCENT_BTN)}
@@ -1597,6 +1684,27 @@ export function ExecuteTestSuiteStep({
                   Publish bugs to Jira
                 </>
               )}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className={cn(
+                'gap-2 h-11 rounded-xl border-border/80 bg-transparent px-6 font-semibold',
+                'text-foreground hover:bg-muted/40 dark:border-border dark:hover:bg-white/[0.06]'
+              )}
+              disabled={!jiraExternalLink}
+              title={
+                jiraExternalLink
+                  ? jiraExternalLink.title
+                  : 'Jira site or project is unknown — pick a Jira project in Execution Setup, choose an epic, complete a run with a story key, or set VITE_JIRA_SITE_URL'
+              }
+              onClick={() => {
+                if (!jiraExternalLink) return;
+                window.open(jiraExternalLink.href, '_blank', 'noopener,noreferrer');
+              }}
+            >
+              <ExternalLink className="h-4 w-4 shrink-0" aria-hidden />
+              {jiraExternalLink?.label ?? 'Open in Jira'}
             </Button>
           </div>
           {publishError ? (

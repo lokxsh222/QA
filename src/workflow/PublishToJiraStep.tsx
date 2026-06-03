@@ -253,7 +253,7 @@ export function PublishToJiraStep({
           Back
         </Button>
         <Button type="button" className={cn('gap-1.5 px-6', ACCENT_BTN)} onClick={onContinue}>
-          Continue to Retest &amp; Sign-off
+          Continue to Run Retest
           <ChevronRight className="h-4 w-4" aria-hidden />
         </Button>
       </footer>

@@ -23,10 +23,19 @@ export default defineConfig({
     port: parseInt(process.env.PORT || '5173', 10),
     strictPort: false,
     proxy: {
+      '/qa-agent-backend': {
+        target: backendTarget,
+        changeOrigin: true,
+        configure: (proxy) => {
+          proxy.on('proxyReq', (proxyReq) => {
+            proxyReq.setHeader('Accept-Encoding', 'identity');
+          });
+        },
+      },
+      /** Legacy unprefixed paths (transition). */
       '/api': {
         target: backendTarget,
         changeOrigin: true,
-        /** Avoid buffering streamed NDJSON (e.g. run-tests/stream) behind gzip/decode in dev. */
         configure: (proxy) => {
           proxy.on('proxyReq', (proxyReq) => {
             proxyReq.setHeader('Accept-Encoding', 'identity');

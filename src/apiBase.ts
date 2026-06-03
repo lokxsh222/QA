@@ -24,15 +24,33 @@ const PROXY_BFF = String(import.meta.env.VITE_PROXY_TARGET || '')
   .trim()
   .replace(/\/$/, '');
 
-export function apiUrl(path: string): string {
-  if (!path.startsWith('/')) {
-    return API_BASE ? `${API_BASE}/${path}` : path;
+/** BFF path prefix behind AKS ingress (e.g. /qa-agent-backend). Empty disables prefixing. */
+export const API_ROOT_PATH = (() => {
+  const raw = import.meta.env.VITE_API_ROOT_PATH;
+  if (raw === undefined || raw === null) return '/qa-agent-backend';
+  const trimmed = String(raw).trim();
+  if (!trimmed) return '';
+  return trimmed.startsWith('/') ? trimmed.replace(/\/$/, '') : `/${trimmed.replace(/\/$/, '')}`;
+})();
+
+function withRoot(path: string): string {
+  const p = path.startsWith('/') ? path : `/${path}`;
+  if (API_ROOT_PATH && !p.startsWith(API_ROOT_PATH)) {
+    return `${API_ROOT_PATH}${p}`;
   }
-  return API_BASE ? `${API_BASE}${path}` : path;
+  return p;
+}
+
+export function apiUrl(path: string): string {
+  const rooted = withRoot(path);
+  if (!rooted.startsWith('/')) {
+    return API_BASE ? `${API_BASE}/${rooted}` : rooted;
+  }
+  return API_BASE ? `${API_BASE}${rooted}` : rooted;
 }
 
 export function bffAbsoluteUrl(path: string): string {
-  const p = path.startsWith('/') ? path : `/${path}`;
+  const p = withRoot(path.startsWith('/') ? path : `/${path}`);
   if (BFF_ORIGIN) {
     return `${BFF_ORIGIN}${p}`;
   }
