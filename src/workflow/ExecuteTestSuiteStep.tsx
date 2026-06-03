@@ -29,8 +29,7 @@ import {
 import { apiUrl, bffAbsoluteUrl } from '@/apiBase';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { useWizardStore } from '@/store/wizardStore';
-import { persistExecutionResults, streamRunTests } from '@/api/runTests';
-import { buildExecutePersistFields, formatDbPersistLog } from '@/lib/executeDbPersist';
+import { streamRunTests } from '@/api/runTests';
 import { fetchLatestReport } from '@/api/reports';
 import {
   aggregateScenarioStats,
@@ -297,18 +296,6 @@ export function ExecuteTestSuiteStep({
     const p = (primaryJiraIssueKey || '').trim();
     return p ? [p] : [];
   }, [bulkHierarchy, primaryJiraIssueKey]);
-
-  /** Shared fields for Behave stream + Postgres persistence (backend uses existing tables). */
-  const executeRunPersistOpts = useMemo(
-    () =>
-      buildExecutePersistFields({
-        sessionId: sessionId || '',
-        storyIds: storiesGeneratedForRun,
-        primaryJiraIssueKey: primaryJiraIssueKey || '',
-        jiraAccessToken,
-      }),
-    [sessionId, primaryJiraIssueKey, storiesGeneratedForRun, jiraAccessToken]
-  );
 
   const jiraSummaryByKey = useMemo(() => new Map(jiraStories.map((r) => [r.key, r.summary || ''])), [jiraStories]);
 
@@ -653,14 +640,11 @@ export function ExecuteTestSuiteStep({
                 },
               ]);
 
-              const retryRun = await streamRunTests({
-                ...executeRunPersistOpts,
+              await streamRunTests({
                 sessionId: sid,
                 apiBaseUrl: groupApi,
                 storyIds: [groupStoryKey],
                 storyId: groupStoryKey,
-                issueKey: groupStoryKey,
-                issueKeys: [groupStoryKey],
                 scenarioNames: batchBehaveNames,
                 signal,
                 onLog: (channel, line) => {
@@ -697,19 +681,6 @@ export function ExecuteTestSuiteStep({
                   ]);
                 },
               });
-              if (retryRun.done?.persistence) {
-                const line = formatDbPersistLog(retryRun.done.persistence);
-                setLiveFlat((prev) => [
-                  ...prev,
-                  {
-                epicKey: 'BEHAVE',
-                epicTitle: 'Behave test run',
-                t: formatLogTime(),
-                kind: line.kind as LogKind,
-                msg: line.msg,
-              },
-                ]);
-              }
 
               parserRef.current.flush();
               const st = parserRef.current.state;
@@ -979,27 +950,14 @@ export function ExecuteTestSuiteStep({
         };
 
         if (!runSequential) {
-          const bulkRun = await streamRunTests({
-            ...executeRunPersistOpts,
+          await streamRunTests({
+            sessionId,
             apiBaseUrl: unifiedUrl,
             storyIds: storiesGeneratedForRun,
             storyId: resolvedRunStoryId || undefined,
             signal,
             onLog: attachOnLog(totalScenarios),
           });
-          if (bulkRun.done?.persistence) {
-            const line = formatDbPersistLog(bulkRun.done.persistence);
-            setLiveFlat((prev) => [
-              ...prev,
-              {
-                epicKey: 'BEHAVE',
-                epicTitle: 'Behave test run',
-                t: formatLogTime(),
-                kind: line.kind as LogKind,
-                msg: line.msg,
-              },
-            ]);
-          }
 
           parserRef.current.flush();
           const stDone = parserRef.current.state;
@@ -1032,29 +990,14 @@ export function ExecuteTestSuiteStep({
 
             parserRef.current = createScenarioParser();
 
-            const seqRun = await streamRunTests({
-              ...executeRunPersistOpts,
+            await streamRunTests({
+              sessionId,
               apiBaseUrl: url,
               storyIds: [sk],
               storyId: sk,
-              issueKey: sk,
-              issueKeys: [sk],
               signal,
               onLog: attachOnLog(capStory),
             });
-            if (seqRun.done?.persistence) {
-              const line = formatDbPersistLog(seqRun.done.persistence);
-              setLiveFlat((prev) => [
-                ...prev,
-                {
-                epicKey: 'BEHAVE',
-                epicTitle: 'Behave test run',
-                t: formatLogTime(),
-                kind: line.kind as LogKind,
-                msg: line.msg,
-              },
-              ]);
-            }
 
             parserRef.current.flush();
             const stEnd = parserRef.current.state;
@@ -1101,8 +1044,8 @@ export function ExecuteTestSuiteStep({
             setFailedCountDisplay(0);
             setProgressPct(0);
 
-            const gapRun = await streamRunTests({
-              ...executeRunPersistOpts,
+            await streamRunTests({
+              sessionId,
               apiBaseUrl: unifiedUrl,
               storyIds: storiesGeneratedForRun,
               storyId: resolvedRunStoryId || undefined,
@@ -1153,19 +1096,6 @@ export function ExecuteTestSuiteStep({
             setPassedDetailLabels([...stFu.passedScenarioLabels]);
             setLiveFailedLabels([...stFu.failedScenarioLabels]);
             setRunningScenarioLabel(null);
-            if (gapRun.done?.persistence) {
-              const line = formatDbPersistLog(gapRun.done.persistence);
-              setLiveFlat((prev) => [
-                ...prev,
-                {
-                epicKey: 'BEHAVE',
-                epicTitle: 'Behave test run',
-                t: formatLogTime(),
-                kind: line.kind as LogKind,
-                msg: line.msg,
-              },
-              ]);
-            }
 
             const patchFu = await fetchLatestReport(sessionId);
             if (patchFu) {
@@ -1200,13 +1130,11 @@ export function ExecuteTestSuiteStep({
               setFailedCountDisplay(0);
               setProgressPct(0);
 
-              const gapSeqRun = await streamRunTests({
-                ...executeRunPersistOpts,
+              await streamRunTests({
+                sessionId,
                 apiBaseUrl: gapUrl,
                 storyIds: [sk],
                 storyId: sk,
-                issueKey: sk,
-                issueKeys: [sk],
                 scenarioNames: titlesThis,
                 signal,
                 onLog: (channel, line) => {
@@ -1260,54 +1188,7 @@ export function ExecuteTestSuiteStep({
                 consolidatedReport = applyBehaveReportScenarioPatch(consolidatedReport, patchFu);
                 hydrateFromBehaveSnapshot(consolidatedReport);
               }
-              if (gapSeqRun.done?.persistence) {
-                const line = formatDbPersistLog(gapSeqRun.done.persistence);
-                setLiveFlat((prev) => [
-                  ...prev,
-                  {
-                epicKey: 'BEHAVE',
-                epicTitle: 'Behave test run',
-                t: formatLogTime(),
-                kind: line.kind as LogKind,
-                msg: line.msg,
-              },
-                ]);
-              }
             }
-          }
-        }
-
-        if (!signal.aborted && executeRunPersistOpts.sessionId && storiesGeneratedForRun.length > 0) {
-          try {
-            const synced = await persistExecutionResults({
-              sessionId: executeRunPersistOpts.sessionId,
-              storyIds: storiesGeneratedForRun,
-              issueKey: executeRunPersistOpts.issueKey,
-              accessToken: executeRunPersistOpts.accessToken,
-            });
-            const line = formatDbPersistLog(synced);
-            setLiveFlat((prev) => [
-              ...prev,
-              {
-                epicKey: 'BEHAVE',
-                epicTitle: 'Behave test run',
-                t: formatLogTime(),
-                kind: line.kind as LogKind,
-                msg: `[db] Final sync: ${line.msg.replace('[db] ', '')}`,
-              },
-            ]);
-          } catch (persistErr) {
-            const pmsg = persistErr instanceof Error ? persistErr.message : String(persistErr);
-            setLiveFlat((prev) => [
-              ...prev,
-              {
-                epicKey: 'BEHAVE',
-                epicTitle: 'Behave test run',
-                t: formatLogTime(),
-                kind: 'fail',
-                msg: `[db] Final sync failed (run still finished): ${pmsg}`,
-              },
-            ]);
           }
         }
 

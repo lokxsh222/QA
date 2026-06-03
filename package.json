@@ -4,9 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
-    "start": "vite --host 127.0.0.1",
-    "start:stack": "vite --host 127.0.0.1 --strictPort",
+    "dev": "vite",
+    "start": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "serve": "vite preview",
