@@ -276,6 +276,9 @@ pipeline {
 
                     echo "✅ Image pushed successfully: ${env.DOCKER_FULL_IMAGE_NAME}"
                     echo "📝 Tagged with commit SHA: ${env.COMMIT_SHA}"
+                    if (env.BRANCH_NAME == 'proxy_gateway_qa') {
+                        echo "🎯 AKS rollout (after build): ./scripts/aks-rollout-frontend.sh <namespace> ${env.DOCKER_FULL_IMAGE_NAME}"
+                    }
                 }
             }
         }

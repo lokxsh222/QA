@@ -3,7 +3,8 @@
 # Usage: ./scripts/aks-rollout-frontend.sh <namespace> <image:tag>
 #
 # Example:
-#   ./scripts/aks-rollout-frontend.sh phtnai-qa phtnaiacrqa.azurecr.io/qa-agent-frontend:5e16060
+#   ./scripts/aks-rollout-frontend.sh <namespace> phtnaiacrqa.azurecr.io/qa-agent-frontend:<commit-sha>
+# Build from branch proxy_gateway_qa (QA ACR) or QA-Agent-Frontend; image tag = git commit SHA.
 set -eu
 
 NS="${1:?namespace required}"
