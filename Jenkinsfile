@@ -64,6 +64,21 @@ pipeline {
             defaultValue: false,
             description: 'Force rebuild without using cache'
         )
+        booleanParam(
+            name: 'SKIP_AKS_DEPLOY',
+            defaultValue: false,
+            description: 'Skip AKS rollout (proxy_gateway_qa branch only)'
+        )
+        string(
+            name: 'AKS_NAMESPACE',
+            defaultValue: 'phtn-qa',
+            description: 'Kubernetes namespace for qa-agent-frontend on AKS'
+        )
+        string(
+            name: 'AKS_CLUSTER_NAME',
+            defaultValue: 'az-qa-aks',
+            description: 'AKS cluster name for QA (gateway host az-qa-aks.phtn.ai)'
+        )
     }
     
     stages {
@@ -277,8 +292,59 @@ pipeline {
                     echo "✅ Image pushed successfully: ${env.DOCKER_FULL_IMAGE_NAME}"
                     echo "📝 Tagged with commit SHA: ${env.COMMIT_SHA}"
                     if (env.BRANCH_NAME == 'proxy_gateway_qa') {
-                        echo "🎯 AKS rollout: ./scripts/aks-rollout-frontend.sh <namespace> ${env.DOCKER_FULL_IMAGE_NAME}"
+                        echo "🎯 AKS rollout: ./scripts/aks-rollout-frontend.sh ${params.AKS_NAMESPACE} ${env.DOCKER_FULL_IMAGE_NAME}"
                     }
+                }
+            }
+        }
+
+        stage('Deploy to AKS QA') {
+            when {
+                allOf {
+                    expression { env.BRANCH_NAME == 'proxy_gateway_qa' }
+                    expression { return !params.SKIP_AKS_DEPLOY }
+                }
+            }
+            steps {
+                script {
+                    echo "🚀 Rolling AKS deployment to ${env.DOCKER_FULL_IMAGE_NAME}"
+                    sh """
+                        az login --service-principal \
+                            --username ${AZURE_CLIENT_ID} \
+                            --password ${AZURE_CLIENT_SECRET} \
+                            --tenant ${AZURE_TENANT_ID}
+                        az account set --subscription ${AZURE_SUBSCRIPTION_ID}
+                        az aks install-cli 2>/dev/null || true
+                        az aks get-credentials \
+                            --resource-group ${ACA_RESOURCE_GROUP} \
+                            --name ${params.AKS_CLUSTER_NAME} \
+                            --overwrite-existing
+                        chmod +x scripts/aks-rollout-frontend.sh
+                        ./scripts/aks-rollout-frontend.sh ${params.AKS_NAMESPACE} ${env.DOCKER_FULL_IMAGE_NAME}
+                    """
+                }
+            }
+        }
+
+        stage('Verify AKS gateway routes') {
+            when {
+                allOf {
+                    expression { env.BRANCH_NAME == 'proxy_gateway_qa' }
+                    expression { return !params.SKIP_AKS_DEPLOY }
+                }
+            }
+            steps {
+                script {
+                    echo "🔍 Smoke test https://az-qa-aks.phtn.ai/qa-agent-frontend*"
+                    sh '''
+                        set -e
+                        code_redirect=$(curl -s -o /dev/null -w "%{http_code}" "https://az-qa-aks.phtn.ai/qa-agent-frontend")
+                        test "$code_redirect" = "302" || { echo "Expected 302 on /qa-agent-frontend, got $code_redirect"; exit 1; }
+                        code_spa=$(curl -s -o /dev/null -w "%{http_code}" "https://az-qa-aks.phtn.ai/qa-agent-frontend/frontend/")
+                        test "$code_spa" = "200" || { echo "Expected 200 on /qa-agent-frontend/frontend/, got $code_spa"; exit 1; }
+                        curl -fsS "https://az-qa-aks.phtn.ai/qa-agent-frontend/health" | grep -q '"status":"ok"'
+                        echo "AKS gateway smoke tests passed"
+                    '''
                 }
             }
         }
