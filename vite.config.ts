@@ -20,8 +20,9 @@ export default defineConfig({
     },
   },
   server: {
+    host: process.env.PORT ? '127.0.0.1' : true,
     port: parseInt(process.env.PORT || '5173', 10),
-    strictPort: false,
+    strictPort: Boolean(process.env.PORT),
     proxy: {
       '/qa-agent-backend': {
         target: backendTarget,

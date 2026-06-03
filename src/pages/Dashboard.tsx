@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -15,10 +15,10 @@ import {
 import { ChevronDown, Info, Loader2 } from 'lucide-react';
 import {
   fetchDashboardExecutions,
-  fetchDashboardSummary,
+  fetchDashboardMetrics,
   timePresetToRangeStart,
   type DashboardExecutionRow,
-  type DashboardSummary,
+  type DashboardMetrics,
 } from '@/api/dashboard';
 import { WelcomeHeaderBar } from '@/components/WelcomeHeaderBar';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -238,76 +238,108 @@ const TIME_OPTIONS = [
   { label: 'All time', value: 'all' },
 ] as const;
 
-/** Mock figures — swap for API integration later */
-const MOCK_METRICS = {
+/** Tooltip copy for KPI tiles (values from `GET /api/qa/dashboard/metrics`). */
+const METRIC_INFO = {
   avgTestCaseQuality: {
-    value: '92%',
-    hint: '+2% from last week',
-    info: 'Composite AI score for generated tests: structure, assertions, traceability to requirements, and maintainability. Rolled up across projects in the selected filters.',
+    info: 'Composite AI score for generated tests: structure, assertions, traceability to requirements, and maintainability.',
   },
   requirementReadiness: {
-    value: '88%',
-    hint: '12 pending reviews',
-    info: 'Share of requirements / user stories marked ready for test vs needing clarification or incomplete acceptance criteria. Pulled from your requirement-ingestion pipeline.',
+    info: 'Share of Jira stories marked ready for test vs needing clarification or incomplete acceptance criteria.',
   },
   projectsExecuted: {
-    value: '5',
-    hint: 'active this month',
-    info: 'Distinct QA projects that had at least one automated or orchestrated execution run in the current calendar month.',
+    info: 'Distinct projects with at least one execution in the filtered time range.',
   },
   totalCasesExecuted: {
-    value: '24',
-    hint: 'Across all projects',
-    info: 'Total test cases executed (manual + automated counts attributed to runs) within the applied domain, project, platform, and time range.',
+    info: 'Distinct test cases linked to executions in the filtered population.',
   },
   totalStories: {
-    value: '135',
-    hint: 'Analyzed by AI',
-    info: 'User stories ingested and analyzed by the AI layer for scope, testability, and coverage suggestions.',
+    info: 'Distinct Jira stories linked to executions in scope.',
   },
   generatedTests: {
-    value: '842',
-    hint: 'In last 30 days',
-    info: 'New Gherkin / scenario assets produced by generation workflows (not necessarily executed yet) in the trailing 30-day window.',
+    info: 'Test cases stored from generation and execute workflows.',
   },
   testsExecuted: {
-    value: '790',
-    hint: '94% coverage',
-    info: 'Count of individual test executions finished successfully vs planned suite size from linked automation jobs.',
+    info: 'Test cases with passed or failed status in scope.',
   },
   passRate: {
-    value: '94.5%',
-    hint: 'Stable',
-    info: 'Passed steps or cases divided by total executed in the period; excludes blocked / skipped unless configured otherwise.',
+    info: 'Passed cases divided by executed (passed + failed) cases.',
   },
   bugsFound: {
-    value: '14',
-    hint: '3 critical',
-    info: 'Defects opened from executions and linked back to stories or runs (severity breakdown uses your Jira / QA taxonomy).',
+    info: 'Failed test cases in scope (from Postgres `test_case`).',
   },
   qaConfidence: {
-    value: '91/100',
-    hint: 'Ready for release',
-    info: 'Weighted readiness index blending pass rate, open defect severity, coverage gaps, and flaky-test signals—demo heuristic until wired to your scoring model.',
+    info: 'Weighted readiness from pass rate, quality score, and critical failures.',
   },
 } as const;
 
-const FALLBACK_WEEKLY_EXECUTION = [
-  { day: 'Mon', passed: 175, failed: 10, blocked: 8, notExecuted: 18 },
-  { day: 'Tue', passed: 192, failed: 12, blocked: 6, notExecuted: 14 },
-  { day: 'Wed', passed: 168, failed: 9, blocked: 7, notExecuted: 22 },
-  { day: 'Thu', passed: 205, failed: 11, blocked: 5, notExecuted: 12 },
-  { day: 'Fri', passed: 188, failed: 8, blocked: 9, notExecuted: 16 },
-  { day: 'Sat', passed: 62, failed: 4, blocked: 3, notExecuted: 8 },
-  { day: 'Sun', passed: 48, failed: 3, blocked: 2, notExecuted: 6 },
-];
+type MetricKey = keyof typeof METRIC_INFO;
 
-const FALLBACK_DONUT = [
-  { name: 'Passed', value: 620, color: EXEC_COLORS.passed },
-  { name: 'Failed', value: 68, color: EXEC_COLORS.failed },
-  { name: 'Blocked', value: 42, color: EXEC_COLORS.blocked },
-  { name: 'Not Executed', value: 80, color: EXEC_COLORS.notExecuted },
-] as const;
+function formatMetricValue(key: MetricKey, m: DashboardMetrics): string {
+  switch (key) {
+    case 'avgTestCaseQuality':
+    case 'requirementReadiness':
+    case 'passRate':
+      return `${Number(m[key]).toFixed(1)}%`;
+    case 'qaConfidence':
+      return `${Math.round(m.qaConfidence)}/100`;
+    default:
+      return String(m[key] ?? 0);
+  }
+}
+
+function metricHint(key: MetricKey, m: DashboardMetrics | null): string {
+  if (!m) return 'Loading…';
+  const h = m.hints?.[key];
+  return (typeof h === 'string' && h.trim()) || '—';
+}
+
+function metricDisplayValue(key: MetricKey, m: DashboardMetrics | null, loading: boolean): string {
+  if (loading && !m) return '—';
+  if (!m) return '—';
+  return formatMetricValue(key, m);
+}
+
+function buildQaRecommendations(m: DashboardMetrics | null, loading: boolean): string[] {
+  if (loading && !m) return ['Loading metrics from the database…'];
+  if (!m) return ['Metrics could not be loaded. Check that the BFF is running on port 8080 and click Apply.'];
+  const recs: string[] = [];
+  if (m.testsExecuted === 0) {
+    recs.push('No executed test cases in the selected filters. Run Execute Workflow or widen the time range to All time.');
+  } else {
+    if (m.passRate < 80) {
+      recs.push(
+        `Pass rate is ${m.passRate.toFixed(1)}% across ${m.testsExecuted} executed case(s). Review failures in Execute Workflow or Defect Retesting.`
+      );
+    } else {
+      recs.push(`Pass rate is ${m.passRate.toFixed(1)}% (${m.testsExecuted} executed case(s) in scope).`);
+    }
+    if (m.bugsFound > 0) {
+      const crit = m.bugSeverity?.critical ?? 0;
+      recs.push(
+        `${m.bugsFound} failed case(s) stored in the database${crit > 0 ? ` (${crit} critical)` : ''}.`
+      );
+    }
+    if (m.generatedTests > 0 && m.testsExecuted < m.generatedTests) {
+      const pct = Math.round((m.testsExecuted / m.generatedTests) * 100);
+      recs.push(`Execution coverage is ${pct}% of ${m.generatedTests} generated test case(s).`);
+    }
+    if (m.requirementReadiness < 100) {
+      recs.push(`Requirement readiness is ${m.requirementReadiness.toFixed(1)}% across ${m.totalStories} stories.`);
+    }
+  }
+  if (recs.length === 0) {
+    recs.push('No actionable signals for the current filter. Adjust domain, project, or time range.');
+  }
+  return recs;
+}
+
+function ChartEmptyState({ message }: { message: string }) {
+  return (
+    <div className="flex h-full min-h-[200px] items-center justify-center rounded-md border border-dashed border-border/60 bg-muted/20 px-4 text-center text-sm text-muted-foreground">
+      {message}
+    </div>
+  );
+}
 
 const CHART_SECTION_TOOLTIPS = {
   projectExecutionSummary:
@@ -317,7 +349,7 @@ const CHART_SECTION_TOOLTIPS = {
   bugSeverity:
     'Open defects grouped by severity (Critical → Low). Bar length is proportional to count in this snapshot.',
   qaRecommendations:
-    'AI-surfaced actions from coverage, stability signals, and retest backlog — demo narrative until wired to your recommendation engine.',
+    'Suggestions derived from live Postgres metrics (pass rate, failures, coverage) for the current filters.',
 } as const;
 
 const METRIC_INFO_BTN =
@@ -414,71 +446,76 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
   const [selectedDomains, setSelectedDomains] = useState<string[]>([]);
   const [selectedPlatforms, setSelectedPlatforms] = useState<string[]>([]);
   const [project, setProject] = useState('All');
-  const [timePreset, setTimePreset] = useState<(typeof TIME_OPTIONS)[number]['value']>('30d');
+  const [timePreset, setTimePreset] = useState<(typeof TIME_OPTIONS)[number]['value']>('all');
 
   const [executions, setExecutions] = useState<DashboardExecutionRow[]>([]);
   const [selectedExecutionUid, setSelectedExecutionUid] = useState('');
-  const [dashboardData, setDashboardData] = useState<DashboardSummary | null>(null);
+  const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [apiLoading, setApiLoading] = useState(false);
   const [apiError, setApiError] = useState('');
 
-  const loadExecutions = async (preset: (typeof TIME_OPTIONS)[number]['value']) => {
-    setApiLoading(true);
-    setApiError('');
-    setDashboardData(null);
-    try {
-      const range = timePresetToRangeStart(preset);
-      const list = await fetchDashboardExecutions(range);
-      setExecutions(list);
-      if (list.length === 0) {
+  const loadDashboard = useCallback(
+    async (filterOverride?: {
+      timePreset?: (typeof TIME_OPTIONS)[number]['value'];
+      project?: string;
+      domains?: string[];
+      platforms?: string[];
+    }) => {
+      const preset = filterOverride?.timePreset ?? timePreset;
+      const projectFilter = filterOverride?.project ?? project;
+      const domainFilter = filterOverride?.domains ?? selectedDomains;
+      const platformFilter = filterOverride?.platforms ?? selectedPlatforms;
+
+      setApiLoading(true);
+      setApiError('');
+      try {
+        const range = timePresetToRangeStart(preset);
+        const [metricsData, list] = await Promise.all([
+          fetchDashboardMetrics({
+            rangeStartIso: range,
+            project: projectFilter,
+            domains: domainFilter,
+            platforms: platformFilter,
+          }),
+          fetchDashboardExecutions(range),
+        ]);
+        setMetrics(metricsData);
+        setExecutions(list);
+        if (list.length === 0) {
+          setSelectedExecutionUid('');
+        } else {
+          setSelectedExecutionUid((cur) => {
+            const has = list.some((item) => item.execution_uid === cur);
+            return has ? cur : list[0].execution_uid;
+          });
+        }
+      } catch (e) {
+        setMetrics(null);
+        setExecutions([]);
         setSelectedExecutionUid('');
-        setDashboardData(null);
-        return;
+        setApiError(e instanceof Error ? e.message : 'Failed to load dashboard');
+      } finally {
+        setApiLoading(false);
       }
-      setSelectedExecutionUid((cur) => {
-        const has = list.some((item) => item.execution_uid === cur);
-        return has ? cur : list[0].execution_uid;
-      });
-    } catch (e) {
-      setExecutions([]);
-      setSelectedExecutionUid('');
-      setDashboardData(null);
-      setApiError(e instanceof Error ? e.message : 'Failed to load executions');
-    } finally {
-      setApiLoading(false);
-    }
-  };
+    },
+    [timePreset, project, selectedDomains, selectedPlatforms]
+  );
+
+  const loadDashboardRef = useRef(loadDashboard);
+  loadDashboardRef.current = loadDashboard;
 
   useEffect(() => {
-    void loadExecutions(timePreset);
+    void loadDashboard();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
   }, []);
 
   useEffect(() => {
-    if (!selectedExecutionUid) {
-      setDashboardData(null);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      setApiLoading(true);
-      setApiError('');
-      try {
-        const data = await fetchDashboardSummary(selectedExecutionUid);
-        if (!cancelled) setDashboardData(data);
-      } catch (e) {
-        if (!cancelled) {
-          setDashboardData(null);
-          setApiError(e instanceof Error ? e.message : 'Failed to load summary');
-        }
-      } finally {
-        if (!cancelled) setApiLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
+    const onFocus = () => {
+      void loadDashboardRef.current();
     };
-  }, [selectedExecutionUid]);
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
 
   const executionOptions = useMemo(() => {
     return executions.map((ex) => {
@@ -512,23 +549,26 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
 
   const timeLabel = TIME_OPTIONS.find((t) => t.value === timePreset)?.label ?? 'Last 30 days';
 
-  const cards = dashboardData?.cards;
-
   const barExecutionData = useMemo(() => {
-    const raw = dashboardData?.chart_data;
-    if (!Array.isArray(raw) || raw.length === 0) return [...FALLBACK_WEEKLY_EXECUTION];
+    const raw = metrics?.chart_data;
+    if (!Array.isArray(raw) || raw.length === 0) return [];
     return raw.map((row) => {
-      const name = row.name != null ? String(row.name) : '—';
-      const day = name.length > 14 ? `${name.slice(0, 12)}…` : name;
+      const label = row.day != null ? String(row.day) : row.name != null ? String(row.name) : '—';
+      const day = label.length > 14 ? `${label.slice(0, 12)}…` : label;
       return {
         day,
         passed: Number(row.passed) || 0,
         failed: Number(row.failed) || 0,
-        blocked: 0,
-        notExecuted: Number(row.pending) || 0,
+        blocked: Number(row.blocked) || 0,
+        notExecuted: Number(row.notExecuted ?? row.pending) || 0,
       };
     });
-  }, [dashboardData]);
+  }, [metrics]);
+
+  const hasBarChartData = useMemo(
+    () => barExecutionData.some((r) => r.passed + r.failed + r.blocked + r.notExecuted > 0),
+    [barExecutionData]
+  );
 
   const barStackMax = useMemo(() => {
     let m = 0;
@@ -539,9 +579,9 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
   }, [barExecutionData]);
 
   const donutData = useMemo(() => {
-    const status = dashboardData?.test_case_status_data;
+    const status = metrics?.test_case_status_data;
     if (!Array.isArray(status) || status.length === 0) {
-      return FALLBACK_DONUT.map((d) => ({ ...d }));
+      return [];
     }
     const colorMap: Record<string, string> = {
       passed: EXEC_COLORS.passed,
@@ -553,26 +593,30 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
     };
     return status.map((s) => {
       const key = String(s.status || 'unknown').toLowerCase();
-      const label = key ? key.charAt(0).toUpperCase() + key.slice(1) : 'Unknown';
       return {
-        name: label,
+        name: String(s.status || 'Unknown'),
         value: Number(s.value) || 0,
         color: colorMap[key] || EXEC_COLORS.notExecuted,
       };
     });
-  }, [dashboardData]);
+  }, [metrics]);
 
   const totalExecution = donutData.reduce((s, d) => s + d.value, 0);
 
-  const bugRows = useMemo(
-    () => [
-      { label: 'Critical', count: 3, color: BUG_COLORS.critical },
-      { label: 'High', count: 5, color: BUG_COLORS.high },
-      { label: 'Medium', count: 4, color: BUG_COLORS.medium },
-      { label: 'Low', count: 2, color: BUG_COLORS.low },
-    ],
-    []
+  const qaRecommendations = useMemo(
+    () => buildQaRecommendations(metrics, apiLoading),
+    [metrics, apiLoading]
   );
+
+  const bugRows = useMemo(() => {
+    const sev = metrics?.bugSeverity;
+    return [
+      { label: 'Critical', count: sev?.critical ?? 0, color: BUG_COLORS.critical },
+      { label: 'High', count: sev?.high ?? 0, color: BUG_COLORS.high },
+      { label: 'Medium', count: sev?.medium ?? 0, color: BUG_COLORS.medium },
+      { label: 'Low', count: sev?.low ?? 0, color: BUG_COLORS.low },
+    ];
+  }, [metrics]);
   const bugMax = Math.max(...bugRows.map((b) => b.count), 1);
 
   return (
@@ -613,7 +657,7 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
             size="sm"
             className={cn('h-9 font-medium gap-2', ACCENT_BTN)}
             disabled={apiLoading}
-            onClick={() => void loadExecutions(timePreset)}
+            onClick={() => void loadDashboard()}
           >
             {apiLoading ? <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden /> : null}
             Apply
@@ -625,78 +669,51 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
               setSelectedDomains([]);
               setSelectedPlatforms([]);
               setProject('All');
-              setTimePreset('30d');
+              setTimePreset('all');
+              void loadDashboard({
+                timePreset: 'all',
+                project: 'All',
+                domains: [],
+                platforms: [],
+              });
             }}
           >
             Clear all
           </button>
           <span className="text-xs text-muted-foreground ml-auto hidden lg:inline">Showing: {timeLabel}</span>
+          {metrics && !apiError ? (
+            <span className="text-xs text-emerald-600 dark:text-emerald-400 w-full lg:w-auto">
+              Live metrics from database
+            </span>
+          ) : null}
           {apiError ? (
             <span className="text-xs text-destructive w-full lg:w-auto">{apiError}</span>
           ) : null}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4">
-          <MetricTile
-            label="Avg test case quality"
-            value={MOCK_METRICS.avgTestCaseQuality.value}
-            hint={MOCK_METRICS.avgTestCaseQuality.hint}
-            info={MOCK_METRICS.avgTestCaseQuality.info}
-          />
-          <MetricTile
-            label="Requirement readiness"
-            value={MOCK_METRICS.requirementReadiness.value}
-            hint={MOCK_METRICS.requirementReadiness.hint}
-            info={MOCK_METRICS.requirementReadiness.info}
-          />
-          <MetricTile
-            label="Projects executed"
-            value={MOCK_METRICS.projectsExecuted.value}
-            hint={MOCK_METRICS.projectsExecuted.hint}
-            info={MOCK_METRICS.projectsExecuted.info}
-          />
-          <MetricTile
-            label="Total cases executed"
-            value={cards?.total_tests != null ? String(cards.total_tests) : MOCK_METRICS.totalCasesExecuted.value}
-            hint={MOCK_METRICS.totalCasesExecuted.hint}
-            info={MOCK_METRICS.totalCasesExecuted.info}
-          />
-          <MetricTile
-            label="Total stories"
-            value={cards?.test_scenarios != null ? String(cards.test_scenarios) : MOCK_METRICS.totalStories.value}
-            hint={MOCK_METRICS.totalStories.hint}
-            info={MOCK_METRICS.totalStories.info}
-          />
-          <MetricTile
-            label="Generated tests"
-            value={MOCK_METRICS.generatedTests.value}
-            hint={MOCK_METRICS.generatedTests.hint}
-            info={MOCK_METRICS.generatedTests.info}
-          />
-          <MetricTile
-            label="Tests executed"
-            value={cards?.passed != null && cards?.failed != null ? String((cards.passed || 0) + (cards.failed || 0) + (cards.pending || 0)) : MOCK_METRICS.testsExecuted.value}
-            hint={MOCK_METRICS.testsExecuted.hint}
-            info={MOCK_METRICS.testsExecuted.info}
-          />
-          <MetricTile
-            label="Pass rate"
-            value={cards?.success_rate != null ? `${Number(cards.success_rate).toFixed(1)}%` : MOCK_METRICS.passRate.value}
-            hint={MOCK_METRICS.passRate.hint}
-            info={MOCK_METRICS.passRate.info}
-          />
-          <MetricTile
-            label="Bugs found"
-            value={MOCK_METRICS.bugsFound.value}
-            hint={MOCK_METRICS.bugsFound.hint}
-            info={MOCK_METRICS.bugsFound.info}
-          />
-          <MetricTile
-            label="QA confidence"
-            value={MOCK_METRICS.qaConfidence.value}
-            hint={MOCK_METRICS.qaConfidence.hint}
-            info={MOCK_METRICS.qaConfidence.info}
-          />
+          {(Object.keys(METRIC_INFO) as MetricKey[]).map((key) => (
+            <MetricTile
+              key={key}
+              label={
+                {
+                  avgTestCaseQuality: 'Avg test case quality',
+                  requirementReadiness: 'Requirement readiness',
+                  projectsExecuted: 'Projects executed',
+                  totalCasesExecuted: 'Total cases executed',
+                  totalStories: 'Total stories',
+                  generatedTests: 'Generated tests',
+                  testsExecuted: 'Tests executed',
+                  passRate: 'Pass rate',
+                  bugsFound: 'Bugs found',
+                  qaConfidence: 'QA confidence',
+                }[key]
+              }
+              value={metricDisplayValue(key, metrics, apiLoading)}
+              hint={metricHint(key, metrics)}
+              info={METRIC_INFO[key].info}
+            />
+          ))}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 lg:gap-6">
@@ -713,6 +730,9 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
             </CardHeader>
             <CardContent className="px-2 sm:px-5 pb-5">
               <div className="h-[300px] w-full min-w-0">
+                {!hasBarChartData ? (
+                  <ChartEmptyState message="No daily execution activity in the selected time range. Try All time or run Execute Workflow." />
+                ) : (
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={barExecutionData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" className="stroke-border/40" vertical={false} />
@@ -753,6 +773,7 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
                     />
                   </BarChart>
                 </ResponsiveContainer>
+                )}
               </div>
             </CardContent>
           </Card>
@@ -763,6 +784,9 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
             </CardHeader>
             <CardContent className="pb-5 px-5">
               <div className="relative mx-auto h-[240px] w-full max-w-[280px]">
+                {totalExecution <= 0 ? (
+                  <ChartEmptyState message="No test case status data for the current filters." />
+                ) : (
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
@@ -793,10 +817,13 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
                     />
                   </PieChart>
                 </ResponsiveContainer>
+                )}
+                {totalExecution > 0 ? (
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pt-2">
                   <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Total execution</span>
                   <span className="text-2xl font-bold tabular-nums text-foreground">{totalExecution}</span>
                 </div>
+                ) : null}
               </div>
               <ul className="mt-4 flex flex-col gap-2 text-xs">
                 {donutData.map((d) => (
@@ -848,24 +875,11 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
             </CardHeader>
             <CardContent className="px-5 pb-5">
               <ul className="list-disc space-y-3 pl-4 text-sm text-muted-foreground leading-relaxed marker:text-[#d4a574]">
-                <li>
-                  <span className="text-foreground/90">
-                    Automation Coverage: Increase coverage for &apos;Identity Verification&apos; project. It is currently at
-                    68.4%, below the 80% threshold.
-                  </span>
-                </li>
-                <li>
-                  <span className="text-foreground/90">
-                    Flaky Tests: 3 tests in the &apos;Payments&apos; epic have failed intermittently over the last 5 runs. Review
-                    logs to stabilize.
-                  </span>
-                </li>
-                <li>
-                  <span className="text-foreground/90">
-                    Retest Required: 8 bugs are currently in &apos;Ready for Retest&apos; status. Suggest running a targeted
-                    defect retesting cycle.
-                  </span>
-                </li>
+                {qaRecommendations.map((text) => (
+                  <li key={text}>
+                    <span className="text-foreground/90">{text}</span>
+                  </li>
+                ))}
               </ul>
             </CardContent>
           </Card>

@@ -37,7 +37,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { cn } from '@/lib/utils';
 import { bffAbsoluteUrl } from '@/apiBase';
 import { fetchLatestReport } from '@/api/reports';
-import { streamRunTests } from '@/api/runTests';
+import { persistExecutionResults, streamRunTests } from '@/api/runTests';
+import { buildExecutePersistFields, formatDbPersistLog } from '@/lib/executeDbPersist';
 import { fetchJiraLinkedBugs, postJiraIssueComment, type JiraLinkedBugRow } from '@/api/jiraBrowse';
 import { uploadQaDataToDatabase, uploadXrayReport } from '@/api/publish';
 import { fetchJiraMyself } from '@/api/jiraUser';
@@ -750,6 +751,17 @@ export function RetestSignoffStep({
     [retestStreamScope]
   );
 
+  const retestPersistOpts = useMemo(
+    () =>
+      buildExecutePersistFields({
+        sessionId: sessionId || '',
+        storyIds: scopeStoryKeysForSut,
+        primaryJiraIssueKey: primaryJiraIssueKey || '',
+        jiraAccessToken,
+      }),
+    [sessionId, scopeStoryKeysForSut, primaryJiraIssueKey, jiraAccessToken]
+  );
+
   const jiraSummaryByKey = useMemo(
     () => new Map(jiraStories.map((r) => [r.key, r.summary || ''])),
     [jiraStories]
@@ -1063,7 +1075,8 @@ export function RetestSignoffStep({
         if (!runSequential) {
           const unifiedUrl = resolveStoryTestingUrl(scopeKeys[0], storyTestUrlsLocal, apiBaseStr);
 
-          await streamRunTests({
+          const bulkRetest = await streamRunTests({
+            ...retestPersistOpts,
             sessionId: sid,
             apiBaseUrl: unifiedUrl,
             storyId,
@@ -1072,6 +1085,19 @@ export function RetestSignoffStep({
             signal,
             onLog: attachOnLog(totalScenarios),
           });
+          if (bulkRetest.done?.persistence) {
+            const line = formatDbPersistLog(bulkRetest.done.persistence);
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: line.kind,
+                msg: line.msg,
+              },
+            ]);
+          }
 
           parserRef.current.flush();
           const st = parserRef.current.state;
@@ -1114,15 +1140,31 @@ export function RetestSignoffStep({
 
             parserRef.current = createScenarioParser();
 
-            await streamRunTests({
+            const seqRetest = await streamRunTests({
+              ...retestPersistOpts,
               sessionId: sid,
               apiBaseUrl: url,
               storyIds: [sk],
               storyId: sk,
+              issueKey: sk,
+              issueKeys: [sk],
               scenarioNames: scenarioNamesSub,
               signal,
               onLog: attachOnLog(capStory),
             });
+            if (seqRetest.done?.persistence) {
+              const line = formatDbPersistLog(seqRetest.done.persistence);
+              setLiveFlat((prev) => [
+                ...prev,
+                {
+                  epicKey: 'BEHAVE',
+                  epicTitle: 'Behave test run',
+                  t: formatLogTime(),
+                  kind: line.kind,
+                  msg: line.msg,
+                },
+              ]);
+            }
 
             parserRef.current.flush();
             const stEnd = parserRef.current.state;
@@ -1143,6 +1185,40 @@ export function RetestSignoffStep({
                   : mergeBehaveReportsConcatFeatures(consolidatedReport, latest);
               hydrateFromBehaveSnapshot(consolidatedReport);
             }
+          }
+        }
+
+        if (!signal.aborted && retestPersistOpts.sessionId && scopeStoryKeysForSut.length > 0) {
+          try {
+            const synced = await persistExecutionResults({
+              sessionId: retestPersistOpts.sessionId,
+              storyIds: scopeStoryKeysForSut,
+              issueKey: retestPersistOpts.issueKey,
+              accessToken: retestPersistOpts.accessToken,
+            });
+            const line = formatDbPersistLog(synced);
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: line.kind,
+                msg: `[db] Final sync: ${line.msg.replace('[db] ', '')}`,
+              },
+            ]);
+          } catch (persistErr) {
+            const pmsg = persistErr instanceof Error ? persistErr.message : String(persistErr);
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: 'fail',
+                msg: `[db] Final sync failed: ${pmsg}`,
+              },
+            ]);
           }
         }
 
@@ -1177,6 +1253,8 @@ export function RetestSignoffStep({
     primaryJiraIssueKey,
     bulkHierarchy,
     executionTotal,
+    retestPersistOpts,
+    scopeStoryKeysForSut,
     setReportData,
     setBulkHierarchy,
   ]);
@@ -1289,11 +1367,14 @@ export function RetestSignoffStep({
                 },
               ]);
 
-              await streamRunTests({
+              const retryRun = await streamRunTests({
+                ...retestPersistOpts,
                 sessionId: sid,
                 apiBaseUrl: groupApi,
                 storyIds: [groupStoryKey],
                 storyId: groupStoryKey,
+                issueKey: groupStoryKey,
+                issueKeys: [groupStoryKey],
                 scenarioNames: batchBehaveNames,
                 signal,
                 onLog: (channel, line) => {
@@ -1330,6 +1411,19 @@ export function RetestSignoffStep({
                   ]);
                 },
               });
+              if (retryRun.done?.persistence) {
+                const line = formatDbPersistLog(retryRun.done.persistence);
+                setLiveFlat((prev) => [
+                  ...prev,
+                  {
+                    epicKey: 'BEHAVE',
+                    epicTitle: 'Behave test run',
+                    t: formatLogTime(),
+                    kind: line.kind,
+                    msg: line.msg,
+                  },
+                ]);
+              }
 
               parserRef.current.flush();
               const st = parserRef.current.state;

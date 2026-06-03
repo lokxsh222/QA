@@ -1,5 +1,15 @@
 import { apiUrl } from '@/apiBase';
 
+/** Metrics API: use same-origin proxy in dev, or explicit BFF origin when configured. */
+function dashboardMetricsUrl(query: string): string {
+  const path = `/api/qa/dashboard/metrics${query ? `?${query}` : ''}`;
+  const origin = import.meta.env.VITE_BFF_ORIGIN || import.meta.env.VITE_API_BASE;
+  if (origin && String(origin).trim()) {
+    return `${String(origin).trim().replace(/\/$/, '')}${path}`;
+  }
+  return apiUrl(path);
+}
+
 export interface DashboardExecutionRow {
   execution_uid: string;
   jira_test_execution_key?: string | null;
@@ -176,4 +186,70 @@ export function timePresetToRangeStart(preset: '7d' | '30d' | '90d' | 'all'): st
   if (preset === 'all') return undefined;
   const days = preset === '7d' ? 7 : preset === '30d' ? 30 : 90;
   return new Date(Date.now() - days * 864e5).toISOString();
+}
+
+export interface DashboardMetricsHints {
+  avgTestCaseQuality?: string;
+  requirementReadiness?: string;
+  projectsExecuted?: string;
+  totalCasesExecuted?: string;
+  totalStories?: string;
+  generatedTests?: string;
+  testsExecuted?: string;
+  passRate?: string;
+  bugsFound?: string;
+  qaConfidence?: string;
+}
+
+export interface DashboardMetrics {
+  avgTestCaseQuality: number;
+  requirementReadiness: number;
+  projectsExecuted: number;
+  totalCasesExecuted: number;
+  totalStories: number;
+  generatedTests: number;
+  testsExecuted: number;
+  passRate: number;
+  bugsFound: number;
+  qaConfidence: number;
+  hints: DashboardMetricsHints;
+  bugSeverity: { critical: number; high: number; medium: number; low: number };
+  chart_data: {
+    day?: string;
+    name?: string;
+    passed?: number;
+    failed?: number;
+    blocked?: number;
+    notExecuted?: number;
+    pending?: number;
+  }[];
+  test_case_status_data: { status?: string; value?: number }[];
+}
+
+export interface FetchDashboardMetricsOptions {
+  rangeStartIso?: string;
+  project?: string;
+  domains?: string[];
+  platforms?: string[];
+}
+
+/** Aggregated KPI + charts from Postgres (`GET /api/qa/dashboard/metrics`). */
+export async function fetchDashboardMetrics(
+  opts: FetchDashboardMetricsOptions = {}
+): Promise<DashboardMetrics> {
+  const params = new URLSearchParams();
+  if (opts.rangeStartIso) params.set('range_start', opts.rangeStartIso);
+  const project = (opts.project || '').trim();
+  if (project && project.toLowerCase() !== 'all') {
+    params.set('project', project);
+  }
+  if (opts.domains?.length) params.set('domains', opts.domains.join(','));
+  if (opts.platforms?.length) params.set('platforms', opts.platforms.join(','));
+  const qs = params.toString();
+  const resp = await fetch(dashboardMetricsUrl(qs));
+  const data = await resp.json();
+  if (!resp.ok) {
+    throw new Error((data as { detail?: string })?.detail || 'Failed to load dashboard metrics');
+  }
+  return data as DashboardMetrics;
 }
