@@ -15,7 +15,7 @@ RUN npm ci
 
 COPY . .
 
-ARG ACA_QA_BACKEND_URL=https://qa-agent-backend.wonderfulmeadow-636ac82e.centralus.azurecontainerapps.io
+ARG ACA_QA_BACKEND_URL=https://az-qa-aks.phtn.ai
 ARG VITE_BASE=/qa-agent-frontend/frontend/
 ARG VITE_API_BASE=
 ARG VITE_BFF_ORIGIN=${ACA_QA_BACKEND_URL}
@@ -30,7 +30,7 @@ RUN npm run build
 # ---------- runtime ----------
 FROM nginx:1.27-alpine
 
-ARG API_BASE_URL=https://qa-agent-backend.wonderfulmeadow-636ac82e.centralus.azurecontainerapps.io
+ARG API_BASE_URL=https://az-qa-aks.phtn.ai
 ENV API_BASE_URL=${API_BASE_URL}
 
 RUN apk add --no-cache curl jq
