@@ -1,0 +1,42 @@
+fullnameOverride: qa-agent-frontend
+
+replicaCount: 1
+
+image:
+  repository: phtnaiaks.azurecr.io/qa-agent-frontend
+  tag: latest
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8080
+
+containerPort: 8080
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations: {}
+  hosts:
+    - host: az-qa-aks.phtn.ai
+      paths:
+        # Single prefix → one service (do not split /health vs /frontend to different backends)
+        - path: /qa-agent-frontend
+          pathType: Prefix
+  tls: []
+
+livenessProbe:
+  httpGet:
+    path: /qa-agent-frontend/health
+    port: 8080
+  initialDelaySeconds: 10
+  periodSeconds: 30
+
+readinessProbe:
+  httpGet:
+    path: /qa-agent-frontend/health
+    port: 8080
+  initialDelaySeconds: 5
+  periodSeconds: 10
+
+resources: {}
