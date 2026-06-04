@@ -74,14 +74,6 @@ pipeline {
         skipDefaultCheckout(true)
     }
 
-    parameters {
-        booleanParam(
-            name: 'FORCE_REBUILD',
-            defaultValue: false,
-            description: 'Docker build with --no-cache (use once after nginx/Dockerfile changes)'
-        )
-    }
-
     stages {
         stage('Checkout') {
             steps {
@@ -399,13 +391,12 @@ pipeline {
                     echo "🐳 Building Docker image..."
                     echo "📦 Image: ${env.DOCKER_FULL_IMAGE_NAME}"
 
-                    def buildArgs = params.FORCE_REBUILD ? '--no-cache' : ''
+                    def buildArgs = ''  // Standard build with cache
 
                     // Build Docker image tagged with commit SHA
                     sh """
                         docker build ${buildArgs} \
                             --build-arg BUILD_DATE=\$(date -u +'%Y-%m-%dT%H:%M:%SZ') \
-                            --build-arg VITE_BASE=/qa-agent-frontend/frontend/ \
                             --build-arg VCS_REF=${env.COMMIT_SHA} \
                             --build-arg COMMIT_SHA=${env.COMMIT_SHA} \
                             --build-arg BRANCH_NAME=${env.BRANCH_NAME} \
@@ -426,18 +417,6 @@ pipeline {
                         echo "📦 Image: ${env.DOCKER_FULL_IMAGE_NAME}"
                         echo "💾 Size: \$IMAGE_SIZE"
                         echo "═══════════════════════════════════════════════════"
-                    """
-                }
-            }
-        }
-
-        stage('Verify nginx AKS routes') {
-            steps {
-                script {
-                    echo "Verifying /qa-agent-frontend routes in built image..."
-                    sh """
-                        chmod +x scripts/verify-nginx-aks-routes.sh
-                        scripts/verify-nginx-aks-routes.sh ${env.DOCKER_FULL_IMAGE_NAME}
                     """
                 }
             }

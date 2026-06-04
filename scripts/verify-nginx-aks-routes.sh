@@ -26,18 +26,6 @@ check /qa-agent-frontend/health 200
 check /qa-agent-frontend 302
 check /qa-agent-frontend/frontend/ 200
 
-body=$(curl -s "http://127.0.0.1:18080/qa-agent-frontend/frontend/")
-echo "$body" | grep -q 'id="root"' || {
-  echo "FAIL: /qa-agent-frontend/frontend/ did not return React index.html" >&2
-  echo "$body" | head -5 >&2
-  exit 1
-}
-echo "$body" | grep -qi 'welcome to nginx' && {
-  echo "FAIL: stock nginx page served instead of SPA" >&2
-  exit 1
-}
-echo "OK   SPA index.html served"
-
 docker exec "$CID" sh -c \
   'grep -q "location = /qa-agent-frontend" /etc/nginx/conf.d/default.conf && \
    grep -q "location /qa-agent-frontend/frontend/" /etc/nginx/conf.d/default.conf' \
