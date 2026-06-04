@@ -39,8 +39,12 @@ COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
 
+# Remove stock nginx welcome page so misrouted try_files cannot serve it.
+RUN rm -f /usr/share/nginx/html/index.html /usr/share/nginx/html/50x.html
+
 # Built assets use VITE_BASE (default /qa-agent-frontend/frontend/); files live under html/frontend/.
 COPY --from=build /app/dist/ /usr/share/nginx/html/frontend/
+RUN test -f /usr/share/nginx/html/frontend/index.html
 
 ENV RUNTIME_CONFIG_PATH=/usr/share/nginx/html/frontend/api-runtime-config.json
 
