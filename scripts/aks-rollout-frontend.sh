@@ -25,7 +25,8 @@ kubectl -n "$NS" exec "deploy/${DEPLOY}" -- \
 
 echo "Verifying SPA index (not stock nginx)..."
 kubectl -n "$NS" exec "deploy/${DEPLOY}" -- sh -c \
-  'grep -q "qa-agent-frontend/frontend/index.html" /etc/nginx/conf.d/default.conf && \
+  'grep -q "/frontend/index.html" /etc/nginx/conf.d/default.conf && \
+   grep -q "rewrite.*/frontend/" /etc/nginx/conf.d/default.conf && \
    body=$(curl -sf http://127.0.0.1:8080/qa-agent-frontend/frontend/) && \
    echo "$body" | grep -q "Welcome to nginx" && exit 1 || true; \
    echo "$body" | grep -Eq "PHTN.ai QA|id=\"root\""'
