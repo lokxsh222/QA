@@ -16,18 +16,12 @@ RUN npm ci
 COPY . .
 
 ARG ACA_QA_BACKEND_URL=https://az-qa-aks.phtn.ai
-ARG ACA_QA_BFF_UPSTREAM=https://qa-agent-backend.wonderfulmeadow-636ac82e.centralus.azurecontainerapps.io
 ARG VITE_BASE=/qa-agent-frontend/frontend/
 ARG VITE_API_BASE=
-# Production: empty — browser calls /api/qa/... at gateway root; nginx proxies to BFF_UPSTREAM_URL.
-ARG VITE_API_ROOT_PATH=
 ARG VITE_BFF_ORIGIN=${ACA_QA_BACKEND_URL}
 ARG API_BASE_URL=${ACA_QA_BACKEND_URL}
-# Default ACA BFF (current QA); set to http://qa-agent-backend:8080 when AKS in-cluster BFF is current.
-ARG BFF_UPSTREAM_URL=${ACA_QA_BFF_UPSTREAM}
 ENV VITE_BASE=${VITE_BASE} \
     VITE_API_BASE=${VITE_API_BASE} \
-    VITE_API_ROOT_PATH=${VITE_API_ROOT_PATH} \
     VITE_BFF_ORIGIN=${VITE_BFF_ORIGIN} \
     API_BASE_URL=${API_BASE_URL}
 
@@ -37,15 +31,11 @@ RUN npm run build
 FROM nginx:1.27-alpine
 
 ARG API_BASE_URL=https://az-qa-aks.phtn.ai
-ARG ACA_QA_BFF_UPSTREAM=https://qa-agent-backend.wonderfulmeadow-636ac82e.centralus.azurecontainerapps.io
-ARG BFF_UPSTREAM_URL=${ACA_QA_BFF_UPSTREAM}
-ENV API_BASE_URL=${API_BASE_URL} \
-    BFF_UPSTREAM_URL=${BFF_UPSTREAM_URL}
+ENV API_BASE_URL=${API_BASE_URL}
 
-RUN apk add --no-cache curl jq gettext
+RUN apk add --no-cache curl jq
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY nginx/bff-proxy.conf.template /etc/nginx/templates/bff-proxy.conf.template
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
 
