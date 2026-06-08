@@ -1,10 +1,10 @@
 #!/usr/bin/env sh
 # Verify public QA gateway serves the SPA, not stock nginx.
 # Usage: ./scripts/verify-aks-live.sh [base-url]
-# Example: ./scripts/verify-aks-live.sh https://az-qa-aks.phtn.ai
+# Example: ./scripts/verify-aks-live.sh https://az-qa.phtn.ai
 set -eu
 
-BASE="${1:-https://az-qa-aks.phtn.ai}"
+BASE="${1:-https://az-qa.phtn.ai}"
 URL="${BASE%/}/qa-agent-frontend/frontend/"
 
 body=$(curl -sfL "$URL")

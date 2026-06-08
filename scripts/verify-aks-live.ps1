@@ -1,7 +1,7 @@
 # Verify public QA gateway serves the SPA (PowerShell).
-# Usage: .\scripts\verify-aks-live.ps1 [-BaseUrl https://az-qa-aks.phtn.ai]
+# Usage: .\scripts\verify-aks-live.ps1 [-BaseUrl https://az-qa.phtn.ai]
 param(
-    [string]$BaseUrl = 'https://az-qa-aks.phtn.ai'
+    [string]$BaseUrl = 'https://az-qa.phtn.ai'
 )
 
 $url = "$($BaseUrl.TrimEnd('/'))/qa-agent-frontend/frontend/"

@@ -3,7 +3,7 @@
  */
 
 /** AKS QA gateway origin; used in production builds when VITE_* env vars are unset. Path prefix is API_ROOT_PATH (/qa-agent-backend). */
-const DEFAULT_PROD_BFF_ORIGIN = 'https://az-qa-aks.phtn.ai';
+const DEFAULT_PROD_BFF_ORIGIN = 'https://az-qa.phtn.ai';
 
 function trimOrigin(v: string): string {
   return v.trim().replace(/\/$/, '');
