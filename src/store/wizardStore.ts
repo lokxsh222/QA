@@ -78,14 +78,14 @@ export const useWizardStore = create<WizardState>((set) => ({
       projectSetup: { ...s.projectSetup, ...partial },
     })),
   resumeExistingProject: (id, step = 1) =>
-    set({
+    set((s) => ({
       projectId: id,
       workflowStep: normalizeStoredWorkflowStep(Number(step) || 1),
-      /** Workspace id must not be written to `executionSetup.projectId` (that field is the Jira project key). */
-      executionSetup: defaultExecutionSetup(),
+      /** Keep Jira execution setup — only `projectId` above is the workspace session id. */
       governanceRefinementNote: '',
       pendingRevealGenerateTestTree: false,
-    }),
+      executionSetup: s.executionSetup,
+    })),
   setWorkflowStep: (step) =>
     set({
       workflowStep: Math.min(WORKFLOW_STEP_COUNT, Math.max(1, Math.round(step))),

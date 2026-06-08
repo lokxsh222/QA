@@ -40,6 +40,7 @@ import { fetchLatestReport } from '@/api/reports';
 import { streamRunTests } from '@/api/runTests';
 import { fetchJiraLinkedBugs, postJiraIssueComment, type JiraLinkedBugRow } from '@/api/jiraBrowse';
 import { uploadQaDataToDatabase, uploadXrayReport } from '@/api/publish';
+import { persistWorkflowExecutionToDatabase } from '@/lib/persistWorkflowExecution';
 import { fetchJiraMyself } from '@/api/jiraUser';
 import {
   aggregateScenarioStats,
@@ -1022,6 +1023,27 @@ export function RetestSignoffStep({
         let consolidatedReport: unknown | null = null;
         let scenarioOffset = 0;
 
+        let runnerAccountId: string | undefined;
+        let runnerDisplayName: string | undefined;
+        if (jiraAccessToken?.trim()) {
+          try {
+            const me = await fetchJiraMyself(jiraAccessToken);
+            if (typeof me.accountId === 'string' && me.accountId.trim()) {
+              runnerAccountId = me.accountId.trim();
+            }
+            if (typeof me.displayName === 'string' && me.displayName.trim()) {
+              runnerDisplayName = me.displayName.trim();
+            }
+          } catch {
+            /* runner attribution is best-effort */
+          }
+        }
+        const dbRunOpts = {
+          accessToken: jiraAccessToken,
+          runnerAccountId,
+          runnerDisplayName,
+        };
+
         const attachOnLog =
           (streamTotal: number) => (channel: 'stdout' | 'stderr', line: string) => {
             parserRef.current.onLine(lineForScenarioParser(line));
@@ -1071,6 +1093,7 @@ export function RetestSignoffStep({
             scenarioNames: scenarioNamesForBehave,
             signal,
             onLog: attachOnLog(totalScenarios),
+            ...dbRunOpts,
           });
 
           parserRef.current.flush();
@@ -1122,6 +1145,7 @@ export function RetestSignoffStep({
               scenarioNames: scenarioNamesSub,
               signal,
               onLog: attachOnLog(capStory),
+              ...dbRunOpts,
             });
 
             parserRef.current.flush();
@@ -1148,6 +1172,15 @@ export function RetestSignoffStep({
 
         setProgressPct(100);
         setExecSubphase('complete');
+        try {
+          await persistWorkflowExecutionToDatabase({
+            sessionId: sid,
+            jiraAccessToken,
+            bulkHierarchy: useOrchestrationStore.getState().bulkHierarchy,
+          });
+        } catch {
+          /* backend auto-persist is primary */
+        }
       } catch (e) {
         if ((e as { name?: string }).name === 'AbortError') return;
         const msg = e instanceof Error ? e.message : String(e);
@@ -1296,6 +1329,7 @@ export function RetestSignoffStep({
                 storyId: groupStoryKey,
                 scenarioNames: batchBehaveNames,
                 signal,
+                accessToken: jiraAccessToken,
                 onLog: (channel, line) => {
                   parserRef.current.onLine(lineForScenarioParser(line));
                   const st = parserRef.current.state;

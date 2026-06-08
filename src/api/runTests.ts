@@ -9,6 +9,9 @@ export interface StreamRunTestsOptions {
   storyIds?: string[];
   /** When set and non-empty, Behave gets `-n` for each (scenario name substring). */
   scenarioNames?: string[];
+  accessToken?: string | null;
+  runnerAccountId?: string | null;
+  runnerDisplayName?: string | null;
   onLog?: (channel: 'stdout' | 'stderr', line: string) => void;
   signal?: AbortSignal;
 }
@@ -22,11 +25,12 @@ function yieldMacrotask(): Promise<void> {
 
 /** NDJSON stream from `POST /api/qa/run-tests/stream` (parity with QA-Agent-Frontend App.jsx). */
 export async function streamRunTests(opts: StreamRunTestsOptions): Promise<{ returncode: number; stdout: string; stderr: string }> {
-  const { sessionId, apiBaseUrl, storyId, storyIds, scenarioNames, onLog, signal } = opts;
+  const { sessionId, apiBaseUrl, storyId, storyIds, scenarioNames, accessToken, runnerAccountId, runnerDisplayName, onLog, signal } = opts;
   const body: Record<string, unknown> = {
     task_id: newId(),
     api_base_url: apiBaseUrl,
     session_id: sessionId,
+    persist_to_db: true,
   };
   if (storyIds && storyIds.length > 0) {
     body.story_ids = storyIds;
@@ -37,10 +41,16 @@ export async function streamRunTests(opts: StreamRunTestsOptions): Promise<{ ret
   if ((storyId || '').trim()) {
     body.story_id = storyId!.trim();
   }
+  const ra = (runnerAccountId || '').trim();
+  const rd = (runnerDisplayName || '').trim();
+  if (ra) body.runner_account_id = ra;
+  if (rd) body.runner_display_name = rd;
   const runUrl = bffAbsoluteUrl('/api/qa/run-tests/stream');
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (accessToken?.trim()) headers.Authorization = `Bearer ${accessToken.trim()}`;
   const res = await fetch(runUrl, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
     signal,
   });

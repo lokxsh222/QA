@@ -12,13 +12,15 @@ export function normalizeJiraMyself(raw: unknown): {
   displayName: string;
   firstName: string;
   lastName: string;
+  accountId: string;
 } {
   const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const displayName = typeof o.displayName === 'string' ? o.displayName.trim() : '';
+  const accountId = typeof o.accountId === 'string' ? o.accountId.trim() : '';
   const parts = displayName.split(/\s+/).filter(Boolean);
   const firstName = parts[0] ?? '';
   const lastName = parts.length > 1 ? parts.slice(1).join(' ') : '';
-  return { displayName, firstName, lastName };
+  return { displayName, firstName, lastName, accountId };
 }
 
 export async function fetchJiraMyself(accessToken: string): Promise<JiraMyself> {

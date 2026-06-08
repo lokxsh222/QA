@@ -9,6 +9,7 @@ export interface ProjectRegistryEntry {
   sessionId: string;
   name: string;
   qaLead: string;
+  jiraProjectKey?: string;
   domain?: string;
   platform?: string;
   description?: string;
@@ -37,6 +38,12 @@ export function readProjectRegistry(): ProjectRegistryEntry[] {
 export function writeProjectRegistry(entries: ProjectRegistryEntry[]): void {
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+}
+
+export function getProjectRegistryEntry(sessionId: string): ProjectRegistryEntry | undefined {
+  const sid = (sessionId || '').trim();
+  if (!sid) return undefined;
+  return readProjectRegistry().find((e) => e.sessionId === sid);
 }
 
 export function upsertProjectRegistry(entry: ProjectRegistryEntry): void {

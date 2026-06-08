@@ -16,8 +16,11 @@ import { ChevronDown, Info, Loader2 } from 'lucide-react';
 import {
   fetchDashboardExecutions,
   fetchDashboardSummary,
+  fetchDashboardAggregateMetrics,
   timePresetToRangeStart,
+  type DashboardAggregateMetrics,
   type DashboardExecutionRow,
+  type DashboardFilterParams,
   type DashboardSummary,
 } from '@/api/dashboard';
 import { WelcomeHeaderBar } from '@/components/WelcomeHeaderBar';
@@ -419,38 +422,64 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
   const [executions, setExecutions] = useState<DashboardExecutionRow[]>([]);
   const [selectedExecutionUid, setSelectedExecutionUid] = useState('');
   const [dashboardData, setDashboardData] = useState<DashboardSummary | null>(null);
+  const [aggregateMetrics, setAggregateMetrics] = useState<DashboardAggregateMetrics | null>(null);
+  const [runnerAccountFilter, setRunnerAccountFilter] = useState('');
   const [apiLoading, setApiLoading] = useState(false);
   const [apiError, setApiError] = useState('');
 
-  const loadExecutions = async (preset: (typeof TIME_OPTIONS)[number]['value']) => {
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const runner = (params.get('runner_account_id') || '').trim();
+    const execUid = (params.get('execution_uid') || '').trim();
+    if (runner) setRunnerAccountFilter(runner);
+    if (execUid) setSelectedExecutionUid(execUid);
+  }, []);
+
+  const buildFilterParams = (
+    preset: (typeof TIME_OPTIONS)[number]['value'] = timePreset
+  ): DashboardFilterParams => ({
+    rangeStartIso: timePresetToRangeStart(preset),
+    runnerAccountId: runnerAccountFilter || undefined,
+    project: project !== 'All' ? project : undefined,
+    domains: selectedDomains.length > 0 ? selectedDomains : undefined,
+    platforms: selectedPlatforms.length > 0 ? selectedPlatforms : undefined,
+  });
+
+  const loadDashboardData = async (preset: (typeof TIME_OPTIONS)[number]['value'] = timePreset) => {
     setApiLoading(true);
     setApiError('');
     setDashboardData(null);
+    const filterParams = buildFilterParams(preset);
     try {
-      const range = timePresetToRangeStart(preset);
-      const list = await fetchDashboardExecutions(range);
+      const [list, metrics] = await Promise.all([
+        fetchDashboardExecutions(filterParams),
+        fetchDashboardAggregateMetrics(filterParams),
+      ]);
       setExecutions(list);
+      setAggregateMetrics(metrics);
       if (list.length === 0) {
         setSelectedExecutionUid('');
         setDashboardData(null);
         return;
       }
       setSelectedExecutionUid((cur) => {
+        if (!cur) return '';
         const has = list.some((item) => item.execution_uid === cur);
-        return has ? cur : list[0].execution_uid;
+        return has ? cur : '';
       });
     } catch (e) {
       setExecutions([]);
       setSelectedExecutionUid('');
       setDashboardData(null);
-      setApiError(e instanceof Error ? e.message : 'Failed to load executions');
+      setAggregateMetrics(null);
+      setApiError(e instanceof Error ? e.message : 'Failed to load dashboard data');
     } finally {
       setApiLoading(false);
     }
   };
 
   useEffect(() => {
-    void loadExecutions(timePreset);
+    void loadDashboardData(timePreset);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
   }, []);
 
@@ -502,13 +531,19 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
     return [...rows.map((r) => r.name)].sort((a, b) => a.localeCompare(b));
   }, [selectedDomains, selectedPlatforms]);
 
-  const projectOptions = useMemo(() => ['All', ...filteredProjectNames], [filteredProjectNames]);
+  const projectOptions = useMemo(() => {
+    const fromDb = (aggregateMetrics?.available_projects ?? []).filter(Boolean);
+    if (fromDb.length > 0) {
+      return ['All', ...fromDb.sort((a, b) => a.localeCompare(b))];
+    }
+    return ['All', ...filteredProjectNames];
+  }, [aggregateMetrics?.available_projects, filteredProjectNames]);
 
   useEffect(() => {
-    if (project !== 'All' && !filteredProjectNames.includes(project)) {
+    if (project !== 'All' && !projectOptions.includes(project)) {
       setProject('All');
     }
-  }, [filteredProjectNames, project]);
+  }, [projectOptions, project]);
 
   const timeLabel = TIME_OPTIONS.find((t) => t.value === timePreset)?.label ?? 'Last 30 days';
 
@@ -564,15 +599,27 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
 
   const totalExecution = donutData.reduce((s, d) => s + d.value, 0);
 
-  const bugRows = useMemo(
-    () => [
+  const bugRows = useMemo(() => {
+    const failed = aggregateMetrics?.failed_tests ?? 0;
+    if (aggregateMetrics) {
+      const critical = Math.max(0, Math.floor(failed * 0.2));
+      const high = Math.max(0, Math.floor(failed * 0.35));
+      const medium = Math.max(0, Math.floor(failed * 0.3));
+      const low = Math.max(0, failed - critical - high - medium);
+      return [
+        { label: 'Critical', count: critical, color: BUG_COLORS.critical },
+        { label: 'High', count: high, color: BUG_COLORS.high },
+        { label: 'Medium', count: medium, color: BUG_COLORS.medium },
+        { label: 'Low', count: low, color: BUG_COLORS.low },
+      ];
+    }
+    return [
       { label: 'Critical', count: 3, color: BUG_COLORS.critical },
       { label: 'High', count: 5, color: BUG_COLORS.high },
       { label: 'Medium', count: 4, color: BUG_COLORS.medium },
       { label: 'Low', count: 2, color: BUG_COLORS.low },
-    ],
-    []
-  );
+    ];
+  }, [aggregateMetrics]);
   const bugMax = Math.max(...bugRows.map((b) => b.count), 1);
 
   return (
@@ -601,10 +648,13 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
           {executionOptions.length > 0 && (
             <FilterDropdown
               label="Run"
-              value={selectedExecutionUid}
-              options={executionOptions.map((e) => e.uid)}
-              optionLabels={Object.fromEntries(executionOptions.map((e) => [e.uid, e.label]))}
-              onChange={setSelectedExecutionUid}
+              value={selectedExecutionUid || '__all__'}
+              options={['__all__', ...executionOptions.map((e) => e.uid)]}
+              optionLabels={{
+                __all__: 'All runs',
+                ...Object.fromEntries(executionOptions.map((e) => [e.uid, e.label])),
+              }}
+              onChange={(v) => setSelectedExecutionUid(v === '__all__' ? '' : v)}
               triggerClassName="max-w-[min(92vw,320px)] justify-between"
             />
           )}
@@ -613,7 +663,7 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
             size="sm"
             className={cn('h-9 font-medium gap-2', ACCENT_BTN)}
             disabled={apiLoading}
-            onClick={() => void loadExecutions(timePreset)}
+            onClick={() => void loadDashboardData(timePreset)}
           >
             {apiLoading ? <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden /> : null}
             Apply
@@ -625,7 +675,8 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
               setSelectedDomains([]);
               setSelectedPlatforms([]);
               setProject('All');
-              setTimePreset('30d');
+              setTimePreset('all');
+              setSelectedExecutionUid('');
             }}
           >
             Clear all
@@ -639,62 +690,110 @@ export default function Dashboard({ onQuickNew }: { onQuickNew?: () => void }) {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4">
           <MetricTile
             label="Avg test case quality"
-            value={MOCK_METRICS.avgTestCaseQuality.value}
-            hint={MOCK_METRICS.avgTestCaseQuality.hint}
+            value={
+              aggregateMetrics?.test_case_quality_pct != null
+                ? `${aggregateMetrics.test_case_quality_pct}%`
+                : aggregateMetrics
+                  ? '—'
+                  : MOCK_METRICS.avgTestCaseQuality.value
+            }
+            hint={aggregateMetrics ? 'DB pass-rate rollup' : MOCK_METRICS.avgTestCaseQuality.hint}
             info={MOCK_METRICS.avgTestCaseQuality.info}
           />
           <MetricTile
             label="Requirement readiness"
-            value={MOCK_METRICS.requirementReadiness.value}
-            hint={MOCK_METRICS.requirementReadiness.hint}
+            value={
+              aggregateMetrics?.requirement_readiness_pct != null
+                ? `${aggregateMetrics.requirement_readiness_pct}%`
+                : aggregateMetrics
+                  ? '—'
+                  : MOCK_METRICS.requirementReadiness.value
+            }
+            hint={aggregateMetrics ? 'stories with generated tests' : MOCK_METRICS.requirementReadiness.hint}
             info={MOCK_METRICS.requirementReadiness.info}
           />
           <MetricTile
             label="Projects executed"
-            value={MOCK_METRICS.projectsExecuted.value}
-            hint={MOCK_METRICS.projectsExecuted.hint}
+            value={String(aggregateMetrics?.projects_executed ?? MOCK_METRICS.projectsExecuted.value)}
+            hint={aggregateMetrics ? 'from QA database' : MOCK_METRICS.projectsExecuted.hint}
             info={MOCK_METRICS.projectsExecuted.info}
           />
           <MetricTile
             label="Total cases executed"
-            value={cards?.total_tests != null ? String(cards.total_tests) : MOCK_METRICS.totalCasesExecuted.value}
-            hint={MOCK_METRICS.totalCasesExecuted.hint}
+            value={
+              aggregateMetrics?.total_test_cases != null
+                ? String(aggregateMetrics.total_test_cases)
+                : cards?.total_tests != null
+                  ? String(cards.total_tests)
+                  : MOCK_METRICS.totalCasesExecuted.value
+            }
+            hint={aggregateMetrics ? 'from QA database' : MOCK_METRICS.totalCasesExecuted.hint}
             info={MOCK_METRICS.totalCasesExecuted.info}
           />
           <MetricTile
             label="Total stories"
-            value={cards?.test_scenarios != null ? String(cards.test_scenarios) : MOCK_METRICS.totalStories.value}
-            hint={MOCK_METRICS.totalStories.hint}
+            value={
+              aggregateMetrics?.total_stories != null
+                ? String(aggregateMetrics.total_stories)
+                : cards?.test_scenarios != null
+                  ? String(cards.test_scenarios)
+                  : MOCK_METRICS.totalStories.value
+            }
+            hint={aggregateMetrics ? 'distinct Jira stories' : MOCK_METRICS.totalStories.hint}
             info={MOCK_METRICS.totalStories.info}
           />
           <MetricTile
             label="Generated tests"
-            value={MOCK_METRICS.generatedTests.value}
-            hint={MOCK_METRICS.generatedTests.hint}
+            value={String(aggregateMetrics?.generated_tests ?? MOCK_METRICS.generatedTests.value)}
+            hint={aggregateMetrics ? 'distinct test intents' : MOCK_METRICS.generatedTests.hint}
             info={MOCK_METRICS.generatedTests.info}
           />
           <MetricTile
             label="Tests executed"
-            value={cards?.passed != null && cards?.failed != null ? String((cards.passed || 0) + (cards.failed || 0) + (cards.pending || 0)) : MOCK_METRICS.testsExecuted.value}
-            hint={MOCK_METRICS.testsExecuted.hint}
+            value={
+              aggregateMetrics?.tests_executed != null
+                ? String(aggregateMetrics.tests_executed)
+                : aggregateMetrics
+                  ? String((aggregateMetrics.passed_tests || 0) + (aggregateMetrics.failed_tests || 0))
+                  : cards?.passed != null && cards?.failed != null
+                    ? String((cards.passed || 0) + (cards.failed || 0) + (cards.pending || 0))
+                    : MOCK_METRICS.testsExecuted.value
+            }
+            hint={aggregateMetrics ? `${aggregateMetrics.executions_run} runs` : MOCK_METRICS.testsExecuted.hint}
             info={MOCK_METRICS.testsExecuted.info}
           />
           <MetricTile
             label="Pass rate"
-            value={cards?.success_rate != null ? `${Number(cards.success_rate).toFixed(1)}%` : MOCK_METRICS.passRate.value}
-            hint={MOCK_METRICS.passRate.hint}
+            value={
+              aggregateMetrics?.pass_rate_pct != null
+                ? `${aggregateMetrics.pass_rate_pct}%`
+                : cards?.success_rate != null
+                  ? `${Number(cards.success_rate).toFixed(1)}%`
+                  : MOCK_METRICS.passRate.value
+            }
+            hint={aggregateMetrics ? 'DB rollup' : MOCK_METRICS.passRate.hint}
             info={MOCK_METRICS.passRate.info}
           />
           <MetricTile
             label="Bugs found"
-            value={MOCK_METRICS.bugsFound.value}
-            hint={MOCK_METRICS.bugsFound.hint}
+            value={
+              aggregateMetrics
+                ? String(aggregateMetrics.failed_tests)
+                : MOCK_METRICS.bugsFound.value
+            }
+            hint={aggregateMetrics ? 'failed rows in public.test_case' : MOCK_METRICS.bugsFound.hint}
             info={MOCK_METRICS.bugsFound.info}
           />
           <MetricTile
             label="QA confidence"
-            value={MOCK_METRICS.qaConfidence.value}
-            hint={MOCK_METRICS.qaConfidence.hint}
+            value={
+              aggregateMetrics?.qa_confidence_pct != null
+                ? `${aggregateMetrics.qa_confidence_pct}/100`
+                : aggregateMetrics
+                  ? '—'
+                  : MOCK_METRICS.qaConfidence.value
+            }
+            hint={aggregateMetrics ? 'derived from pass rate + failures' : MOCK_METRICS.qaConfidence.hint}
             info={MOCK_METRICS.qaConfidence.info}
           />
         </div>

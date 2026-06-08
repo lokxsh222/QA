@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { JiraEpicRow, JiraStoryRow } from '@/api/jiraBrowse';
+import type { PersistedExecuteStepSnapshot } from '@/lib/executeStepSnapshot';
 
 const SESSION_KEY = 'qa_agent_session_id';
 const JIRA_TOKEN_KEY = 'jira_access_token';
@@ -63,6 +64,8 @@ interface OrchestrationState {
   intentPlansByStory: Record<string, unknown[]>;
   /** Snapshot when leaving Retest configure so execution step keeps checkbox scope after remount. */
   retestSelection: { bugIds: string[]; sanityIds: string[] } | null;
+  /** Step 5 Execute UI — progress, logs, pass/fail counts for resume across logout. */
+  executeStepSnapshot: PersistedExecuteStepSnapshot | null;
 
   resetRun: () => void;
   setSessionId: (id: string) => void;
@@ -87,6 +90,7 @@ interface OrchestrationState {
   setUploadMessage: (msg: string | null, type: 'loading' | 'success' | 'error' | null) => void;
   setIntentPlanForStory: (storyId: string, plan: unknown[] | null | undefined) => void;
   setRetestSelection: (sel: { bugIds: string[]; sanityIds: string[] } | null) => void;
+  setExecuteStepSnapshot: (snap: PersistedExecuteStepSnapshot | null) => void;
 }
 
 const defaultStats = { features: '-', scenarios: '-', steps: '-' };
@@ -110,6 +114,7 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
   uploadMessageType: null,
   intentPlansByStory: {},
   retestSelection: null,
+  executeStepSnapshot: null,
 
   resetRun: () =>
     set({
@@ -121,6 +126,7 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
       uploadMessageType: null,
       intentPlansByStory: {},
       retestSelection: null,
+      executeStepSnapshot: null,
     }),
 
   setSessionId: (id) => {
@@ -145,6 +151,7 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
       reportData: null,
       intentPlansByStory: {},
       retestSelection: null,
+      executeStepSnapshot: null,
     });
   },
 
@@ -206,6 +213,7 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
     set({
       retestSelection: sel && (sel.bugIds.length > 0 || sel.sanityIds.length > 0) ? sel : null,
     }),
+  setExecuteStepSnapshot: (snap) => set({ executeStepSnapshot: snap }),
 }));
 
 export const QA_AGENT_SESSION_STORAGE_KEY = SESSION_KEY;

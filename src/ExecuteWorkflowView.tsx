@@ -25,6 +25,13 @@ import { fetchLatestReport } from '@/api/reports';
 import { fetchQaDataPreview } from '@/api/qaData';
 import { aggregateScenarioStats, getBehaveFeatureList, mergeTestExecutionIntoHierarchy } from '@/lib/behaveReport';
 import { mergeCoverageAnalysisIntoStory } from '@/lib/qaPipeline';
+import {
+  flushWorkflowSessionState,
+  persistWorkflowSessionState,
+  consumeWorkflowSessionForceHydrate,
+} from '@/lib/workflowSessionSync';
+import { applyWorkflowState, type PersistedWorkflowState } from '@/lib/workflowStateCapture';
+import { fetchWorkflowSession, fetchWorkflowSessionState } from '@/api/workflowSessions';
 import { governanceTargetStoryId } from '@/lib/storyKeysEligible';
 import { postGovernanceCoverage } from '@/api/governanceCoverage';
 import { ExecuteTestSuiteStep } from '@/workflow/ExecuteTestSuiteStep';
@@ -33,6 +40,7 @@ import { GenerateTestCasesStep } from '@/workflow/GenerateTestCasesStep';
 import { ReviewRequirementsStep } from '@/workflow/ReviewRequirementsStep';
 import { RetestSignoffStep } from '@/workflow/RetestSignoffStep';
 import { cn } from '@/lib/utils';
+import { useLocation } from 'wouter';
 
 /** `<main>` is the scroll container; reset it on step/project changes so content stays pinned to the top. */
 function scrollMainToTopForWorkflow(el: HTMLElement | null) {
@@ -360,6 +368,10 @@ export function ExecuteWorkflowView({
   urlProjectId?: string;
   onQuickNew?: () => void;
 }) {
+  const [, navigate] = useLocation();
+  const [sessionHydrated, setSessionHydrated] = useState(() => !urlProjectId);
+  const hydratedSessionRef = useRef<string | null>(null);
+  const skipHydrateOnceRef = useRef(false);
   const workflowStep = useWizardStore((s) => s.workflowStep);
   const setWorkflowStep = useWizardStore((s) => s.setWorkflowStep);
   const resetExecutionSetupDefaults = useWizardStore((s) => s.resetExecutionSetupDefaults);
@@ -565,14 +577,136 @@ export function ExecuteWorkflowView({
   }, [workflowStep]);
 
   useEffect(() => {
-    if (!urlProjectId) return;
+    const sid = useOrchestrationStore.getState().sessionId;
+    if (!urlProjectId && sid) {
+      skipHydrateOnceRef.current = true;
+      navigate(`/workflow/${encodeURIComponent(sid)}`, { replace: true });
+    }
+  }, [urlProjectId, navigate]);
+
+  useEffect(() => {
+    if (!urlProjectId) {
+      setSessionHydrated(true);
+      return;
+    }
     const decoded = decodeURIComponent(urlProjectId);
     useOrchestrationStore.getState().setSessionId(decoded);
-    const pid = useWizardStore.getState().projectId;
-    if (pid !== decoded) {
-      resumeExistingProject(decoded, 1);
+
+    if (skipHydrateOnceRef.current) {
+      skipHydrateOnceRef.current = false;
+      hydratedSessionRef.current = decoded;
+      setSessionHydrated(true);
+      return;
     }
+
+    const activeWorkspaceId = useWizardStore.getState().projectId;
+    const forceHydrate = consumeWorkflowSessionForceHydrate(decoded);
+    if (!forceHydrate && (hydratedSessionRef.current === decoded || activeWorkspaceId === decoded)) {
+      setSessionHydrated(true);
+      return;
+    }
+
+    setSessionHydrated(false);
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [session, savedState] = await Promise.all([
+          fetchWorkflowSession(decoded),
+          fetchWorkflowSessionState(decoded),
+        ]);
+        if (cancelled) return;
+        const state = savedState as PersistedWorkflowState;
+        const stateStep = Number(state?.workflowStep) || 1;
+        const metaStep = Number(session.workflow_step) || 1;
+        applyWorkflowState(state);
+        const step = Math.max(
+          1,
+          Math.min(
+            WORKFLOW_STEP_COUNT,
+            Math.max(
+              stateStep,
+              metaStep,
+              Number(state?.workflowStep) || 1,
+              useWizardStore.getState().workflowStep
+            )
+          )
+        );
+        useWizardStore.getState().resumeExistingProject(decoded, step);
+        const jpk = (session.jira_project_key || state?.executionSetup?.projectId || '').trim();
+        if (jpk) {
+          useWizardStore.getState().updateExecutionSetup({
+            projectId: jpk,
+            primaryJiraBoardId: state?.executionSetup?.primaryJiraBoardId ?? null,
+          });
+        }
+        const displayName = (session.session_display_name || state?.projectSetup?.name || '').trim();
+        if (displayName) {
+          useWizardStore.getState().updateProjectSetup({ name: displayName });
+        }
+        hydratedSessionRef.current = decoded;
+      } catch {
+        if (cancelled) return;
+        const pid = useWizardStore.getState().projectId;
+        if (pid !== decoded) {
+          resumeExistingProject(decoded, 1);
+        }
+        hydratedSessionRef.current = decoded;
+      } finally {
+        if (!cancelled) setSessionHydrated(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [urlProjectId, resumeExistingProject]);
+
+  useEffect(() => {
+    return () => {
+      const sid = useOrchestrationStore.getState().sessionId;
+      if (sid) flushWorkflowSessionState(sid);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onLeave = () => {
+      const sid = useOrchestrationStore.getState().sessionId;
+      if (!sid) return;
+      void persistWorkflowSessionState(sid, {
+        workflow_step: useWizardStore.getState().workflowStep,
+        status: 'IN_PROGRESS',
+      });
+    };
+    window.addEventListener('beforeunload', onLeave);
+    return () => window.removeEventListener('beforeunload', onLeave);
+  }, []);
+
+  const sessionId = useOrchestrationStore((s) => s.sessionId);
+  const projectSetupName = useWizardStore((s) => s.projectSetup.name);
+  const bulkHierarchy = useOrchestrationStore((s) => s.bulkHierarchy);
+  const jiraStories = useOrchestrationStore((s) => s.jiraStories);
+  const intentPlansByStory = useOrchestrationStore((s) => s.intentPlansByStory);
+  const reportData = useOrchestrationStore((s) => s.reportData);
+  const executeStepSnapshot = useOrchestrationStore((s) => s.executeStepSnapshot);
+
+  useEffect(() => {
+    if (!sessionId || !sessionHydrated) return;
+    void persistWorkflowSessionState(sessionId, {
+      workflow_step: workflowStep,
+      jira_project_key: jiraProjectKey && jiraProjectKey !== PROJECT_NONE ? jiraProjectKey : undefined,
+      session_display_name:
+        projectSetupName ||
+        (jiraProjectKey && jiraProjectKey !== PROJECT_NONE ? jiraProjectKey : undefined),
+      status: 'IN_PROGRESS',
+    });
+  }, [sessionId, workflowStep, jiraProjectKey, projectSetupName, sessionHydrated]);
+
+  useEffect(() => {
+    if (!sessionId || !sessionHydrated) return;
+    const timer = window.setTimeout(() => {
+      void persistWorkflowSessionState(sessionId, { status: 'IN_PROGRESS' });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [sessionId, sessionHydrated, bulkHierarchy, jiraStories, intentPlansByStory, reportData, executeStepSnapshot]);
 
   /** Hydrate Behave report + optional `/api/qa/data` when resuming a workspace session. */
   useEffect(() => {
@@ -628,7 +762,7 @@ export function ExecuteWorkflowView({
         className="min-w-0 overflow-x-visible overflow-y-visible px-4 sm:px-6 lg:px-8 py-6 max-w-[1200px] w-full mx-auto space-y-8 animate-in fade-in duration-300"
       >
         <div>
-          <h2 className="text-2xl font-bold tracking-tight text-foreground">Execute Workflow</h2>
+          <h2 className="text-2xl font-bold tracking-tight text-foreground">Test Studio</h2>
           {urlProjectId && (
             <p className="text-xs text-muted-foreground mt-1 tabular-nums">Project ID: {urlProjectId}</p>
           )}
