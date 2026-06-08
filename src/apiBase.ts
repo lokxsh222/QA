@@ -2,7 +2,7 @@
  * BFF URL helpers — parity with QA-Agent-Frontend/src/apiBase.js
  */
 
-/** AKS QA gateway origin; used in production builds when VITE_* env vars are unset. Path prefix is API_ROOT_PATH (/qa-agent-backend). */
+/** AKS QA gateway origin; production API calls use /api/qa/... at this origin (nginx proxies to QA-Agent-Backend). */
 const DEFAULT_PROD_BFF_ORIGIN = 'https://az-qa-aks.phtn.ai';
 
 function trimOrigin(v: string): string {
@@ -23,13 +23,23 @@ const PROXY_BFF = String(import.meta.env.VITE_PROXY_TARGET || '')
   .trim()
   .replace(/\/$/, '');
 
-/** BFF path prefix behind AKS ingress (e.g. /qa-agent-backend). Empty disables prefixing. */
+/**
+ * BFF path prefix behind ingress (e.g. /qa-agent-backend).
+ * Empty = call /api/qa/... at gateway root; AKS frontend nginx proxies /api/* to the BFF.
+ * Local Vite dev uses /qa-agent-backend only when proxying to localhost (no VITE_BFF_ORIGIN).
+ */
 export const API_ROOT_PATH = (() => {
   const raw = import.meta.env.VITE_API_ROOT_PATH;
-  if (raw === undefined || raw === null) return '/qa-agent-backend';
-  const trimmed = String(raw).trim();
-  if (!trimmed) return '';
-  return trimmed.startsWith('/') ? trimmed.replace(/\/$/, '') : `/${trimmed.replace(/\/$/, '')}`;
+  if (raw !== undefined && raw !== null) {
+    const trimmed = String(raw).trim();
+    if (!trimmed) return '';
+    return trimmed.startsWith('/') ? trimmed.replace(/\/$/, '') : `/${trimmed.replace(/\/$/, '')}`;
+  }
+  const remoteBff = import.meta.env.VITE_BFF_ORIGIN
+    ? trimOrigin(String(import.meta.env.VITE_BFF_ORIGIN))
+    : '';
+  if (remoteBff) return '';
+  return import.meta.env.DEV ? '/qa-agent-backend' : '';
 })();
 
 function withRoot(path: string): string {

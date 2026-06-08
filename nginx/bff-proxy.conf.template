@@ -1,0 +1,42 @@
+# Generated at container start from BFF_UPSTREAM_URL (see docker-entrypoint.sh).
+# AKS ingress often routes /api/* to the frontend pod; proxy to QA-Agent-Backend upstream.
+
+location /api/ {
+    proxy_http_version 1.1;
+    proxy_set_header Host ${BFF_PROXY_HOST};
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_redirect off;
+    proxy_buffering off;
+${BFF_PROXY_SSL_DIRECTIVES}
+    proxy_pass ${BFF_UPSTREAM_URL}/api/;
+}
+
+location = /health {
+    proxy_http_version 1.1;
+    proxy_set_header Host ${BFF_PROXY_HOST};
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_redirect off;
+${BFF_PROXY_SSL_DIRECTIVES}
+    proxy_pass ${BFF_UPSTREAM_URL}/health;
+}
+
+# Optional: same-origin /qa-agent-backend/* when traffic hits this nginx (local docker-compose).
+location /qa-agent-backend/ {
+    rewrite ^/qa-agent-backend/(.*)$ /$1 break;
+    proxy_http_version 1.1;
+    proxy_set_header Host ${BFF_PROXY_HOST};
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection "";
+    proxy_redirect off;
+    proxy_buffering off;
+${BFF_PROXY_SSL_DIRECTIVES}
+    proxy_pass ${BFF_UPSTREAM_URL};
+}
