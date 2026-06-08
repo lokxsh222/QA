@@ -47,7 +47,8 @@ RUN apk add --no-cache curl jq gettext
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY nginx/bff-proxy.conf.template /etc/nginx/templates/bff-proxy.conf.template
 COPY docker-entrypoint.sh /docker-entrypoint.sh
-RUN chmod +x /docker-entrypoint.sh
+RUN chmod +x /docker-entrypoint.sh \
+    && mkdir -p /etc/nginx/snippets
 
 # Remove stock nginx welcome page so misrouted try_files cannot serve it.
 RUN rm -f /usr/share/nginx/html/index.html /usr/share/nginx/html/50x.html
