@@ -32,15 +32,9 @@ else
   BFF_PROXY_SSL_DIRECTIVES=""
 fi
 
-# Must NOT live under conf.d/ — main nginx.conf includes conf.d/*.conf at http scope;
-# these are location blocks and belong only inside the server block in default.conf.
-BFF_PROXY_OUTPUT=/etc/nginx/snippets/bff-proxy-locations.conf
-mkdir -p /etc/nginx/snippets
 export BFF_UPSTREAM_URL BFF_PROXY_HOST BFF_PROXY_SSL_DIRECTIVES
 envsubst '${BFF_UPSTREAM_URL} ${BFF_PROXY_HOST} ${BFF_PROXY_SSL_DIRECTIVES}' \
   < /etc/nginx/templates/bff-proxy.conf.template \
-  > "$BFF_PROXY_OUTPUT"
-
-nginx -t
+  > /etc/nginx/conf.d/bff-proxy.conf
 
 exec "$@"

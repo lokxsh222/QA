@@ -46,8 +46,8 @@ esac
 docker exec "$CID" sh -c \
   'grep -q "location = /qa-agent-frontend" /etc/nginx/conf.d/default.conf && \
    grep -q "location /qa-agent-frontend/frontend/" /etc/nginx/conf.d/default.conf && \
-   test -f /etc/nginx/snippets/bff-proxy-locations.conf && \
-   grep -q "location /api/" /etc/nginx/snippets/bff-proxy-locations.conf' \
+   test -f /etc/nginx/conf.d/bff-proxy.conf && \
+   grep -q "location /api/" /etc/nginx/conf.d/bff-proxy.conf' \
   || { echo "FAIL: nginx missing AKS SPA or BFF /api/ proxy blocks" >&2; exit 1; }
 
 echo "All nginx AKS route checks passed for ${IMAGE}"
