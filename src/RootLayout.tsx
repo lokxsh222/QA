@@ -6,6 +6,7 @@ import Dashboard from '@/pages/Dashboard';
 import ForgotPasswordPage from '@/pages/ForgotPasswordPage';
 import LoginPage from '@/pages/LoginPage';
 import ConnectJiraPage from '@/pages/ConnectJiraPage';
+import JiraOAuthCallbackPage from '@/pages/JiraOAuthCallbackPage';
 import ProjectsPage from '@/pages/ProjectsPage';
 import { ExecuteWorkflowView } from './ExecuteWorkflowView';
 import { useWizardStore } from '@/store/wizardStore';
@@ -174,6 +175,11 @@ export function RootLayout() {
         <Loader2 className="h-10 w-10 animate-spin text-[#d4a574]" aria-label="Loading" />
       </div>
     );
+  }
+
+  // OAuth callback route - must be accessible even without auth (popup window context)
+  if (location === '/jira-oauth-callback' || location.startsWith('/jira-oauth-callback?')) {
+    return <JiraOAuthCallbackPage />;
   }
 
   if (!isAuthenticated) {

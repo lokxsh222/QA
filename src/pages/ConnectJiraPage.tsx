@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Zap } from 'lucide-react';
 import { useLocation } from 'wouter';
 import { cn } from '@/lib/utils';
@@ -9,26 +9,169 @@ import { AuthAmbientBackdrop } from '@/pages/auth/AuthAmbientBackdrop';
 
 const GOLD = '#d9a773';
 
+/** Get the expected origin for postMessage validation (same origin as BFF callback) */
+function getExpectedOrigin(): string {
+  // In production, this should match the app's deployed origin
+  return window.location.origin;
+}
+
 /**
- * Post-login screen: connect Atlassian / Jira via BFF OAuth (same flow as QA-Agent-Frontend EntryGate).
+ * Request storage access for Safari/Firefox which block third-party cookies.
+ * Must be called from a user gesture (click handler).
+ */
+async function requestStorageAccessIfNeeded(): Promise<void> {
+  // Check if we're in a cross-origin iframe
+  const isIframe = window.self !== window.top;
+  if (!isIframe) return;
+
+  // Check if Storage Access API is available
+  if (typeof document.requestStorageAccess !== 'function') return;
+
+  try {
+    // Check if we already have access
+    const hasAccess = await document.hasStorageAccess?.();
+    if (hasAccess) return;
+
+    // Request access - this may prompt the user in Safari
+    await document.requestStorageAccess();
+    console.log('Storage access granted');
+  } catch (err) {
+    // User denied or API not available - continue anyway, httpOnly cookies via BFF may still work
+    console.warn('Storage access request failed:', err);
+  }
+}
+
+/**
+ * Post-login screen: connect Atlassian / Jira via BFF OAuth.
+ * Uses popup-based OAuth to avoid X-Frame-Options/CSP issues when embedded in an iframe.
+ * 
+ * Security notes:
+ * - postMessage origins are validated both ways
+ * - Prefer httpOnly session cookie over token in JS (BFF should set it)
+ * - Storage Access API requested for Safari/Firefox third-party cookie blocking
  */
 export default function ConnectJiraPage() {
   const [, navigate] = useLocation();
   const jiraAccessToken = useOrchestrationStore((s) => s.jiraAccessToken);
+  const popupRef = useRef<Window | null>(null);
+  const [storageAccessRequested, setStorageAccessRequested] = useState(false);
 
   useEffect(() => {
     useOrchestrationStore.getState().hydrateJiraTokenFromUrl();
     useOrchestrationStore.getState().stripTokenFromUrl();
   }, []);
 
+  /**
+   * If this page is loaded in a popup (OAuth callback redirect), handle the callback:
+   * - Post success signal back to the opener (no token - BFF sets httpOnly cookie)
+   * - Close the popup
+   */
   useEffect(() => {
-    if (jiraAccessToken) {
+    const isPopup = window.opener && window.opener !== window;
+    if (!isPopup) return;
+
+    // Signal success to opener - don't send token, BFF should use httpOnly session cookie
+    // The opener will refresh session state from BFF
+    try {
+      window.opener.postMessage(
+        { type: 'jira-auth-success' },
+        getExpectedOrigin() // Explicit origin, never use '*'
+      );
+    } catch (err) {
+      console.error('Failed to postMessage to opener:', err);
+    }
+    
+    // Close popup after a brief delay
+    setTimeout(() => window.close(), 500);
+  }, []);
+
+  useEffect(() => {
+    // Don't navigate if we're in a popup - let the popup close instead
+    const isPopup = window.opener && window.opener !== window;
+    if (jiraAccessToken && !isPopup) {
       navigate('/', { replace: true });
     }
   }, [jiraAccessToken, navigate]);
 
+  /**
+   * Handle messages from the OAuth popup window.
+   * The popup posts back the auth result after Atlassian OAuth completes.
+   */
+  const handleOAuthMessage = useCallback(
+    (event: MessageEvent) => {
+      // SECURITY: Validate origin strictly
+      const expectedOrigin = getExpectedOrigin();
+      if (event.origin !== expectedOrigin) {
+        console.warn('Rejected postMessage from unexpected origin:', event.origin);
+        return;
+      }
+
+      const { type } = event.data || {};
+
+      if (type === 'jira-auth-success') {
+        // BFF should have set httpOnly session cookie - refresh state from server
+        // Hydrate from URL/storage in case BFF also passed token for backward compat
+        useOrchestrationStore.getState().hydrateJiraTokenFromUrl();
+        popupRef.current = null;
+        
+        // Force a re-check of auth state from BFF
+        // The RootLayout will handle navigation once jiraAccessToken is set
+      } else if (type === 'jira-auth-error') {
+        console.error('Jira OAuth error:', event.data?.error);
+        popupRef.current = null;
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    window.addEventListener('message', handleOAuthMessage);
+    return () => {
+      window.removeEventListener('message', handleOAuthMessage);
+    };
+  }, [handleOAuthMessage]);
+
+  /**
+   * Launch OAuth in a popup window instead of redirecting the iframe.
+   * This avoids X-Frame-Options / CSP frame-ancestors blocking by Atlassian.
+   * IMPORTANT: window.open must be called synchronously in click handler (no await before it)
+   */
   const startJiraOAuth = () => {
-    window.location.assign(bffAbsoluteUrl('/api/qa/jira/login'));
+    // Close any existing popup
+    if (popupRef.current && !popupRef.current.closed) {
+      popupRef.current.focus();
+      return;
+    }
+
+    const authorizeUrl = bffAbsoluteUrl('/api/qa/jira/login');
+
+    // Calculate centered popup position
+    const width = 600;
+    const height = 760;
+    const left = window.screenX + (window.outerWidth - width) / 2;
+    const top = window.screenY + (window.outerHeight - height) / 2;
+
+    // IMPORTANT: window.open must be synchronous from user click - popup blockers check this
+    const popup = window.open(
+      authorizeUrl,
+      'jira-oauth',
+      `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,location=yes,status=yes,resizable=yes,scrollbars=yes`
+    );
+
+    if (popup) {
+      popupRef.current = popup;
+      popup.focus();
+      
+      // Request storage access AFTER popup opens (in background, for when popup returns)
+      // This doesn't block the popup from opening
+      if (!storageAccessRequested) {
+        requestStorageAccessIfNeeded().then(() => setStorageAccessRequested(true));
+      }
+    } else {
+      // Popup was blocked - fall back to same-window redirect (won't work in iframe but better than nothing)
+      console.warn('Popup blocked. Falling back to redirect (may fail in iframe).');
+      window.location.assign(authorizeUrl);
+    }
   };
 
   const skipForNow = () => {
