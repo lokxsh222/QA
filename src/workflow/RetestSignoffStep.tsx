@@ -1583,38 +1583,40 @@ export function RetestSignoffStep({
                 ]);
               };
 
-              const retryRun = webAppRetry
-                ? await streamFrontendPocRun({
-                    frontendBaseUrl: groupApi,
-                    scenarioNames: batchBehaveNames,
-                    signal,
-                    onLog: onRetryLog,
-                    onVideo: onRetryVideo,
-                  })
-                : await streamRunTests({
-                    ...retestPersistOpts,
-                    sessionId: sid,
-                    apiBaseUrl: groupApi,
-                    storyIds: [groupStoryKey],
-                    storyId: groupStoryKey,
-                    issueKey: groupStoryKey,
-                    issueKeys: [groupStoryKey],
-                    scenarioNames: batchBehaveNames,
-                    signal,
-                    onLog: onRetryLog,
-                  });
-              if (!webAppRetry && retryRun.done?.persistence) {
-                const line = formatDbPersistLog(retryRun.done.persistence);
-                setLiveFlat((prev) => [
-                  ...prev,
-                  {
-                    epicKey: 'BEHAVE',
-                    epicTitle: 'Behave test run',
-                    t: formatLogTime(),
-                    kind: line.kind,
-                    msg: line.msg,
-                  },
-                ]);
+              if (webAppRetry) {
+                await streamFrontendPocRun({
+                  frontendBaseUrl: groupApi,
+                  scenarioNames: batchBehaveNames,
+                  signal,
+                  onLog: onRetryLog,
+                  onVideo: onRetryVideo,
+                });
+              } else {
+                const retryRun = await streamRunTests({
+                  ...retestPersistOpts,
+                  sessionId: sid,
+                  apiBaseUrl: groupApi,
+                  storyIds: [groupStoryKey],
+                  storyId: groupStoryKey,
+                  issueKey: groupStoryKey,
+                  issueKeys: [groupStoryKey],
+                  scenarioNames: batchBehaveNames,
+                  signal,
+                  onLog: onRetryLog,
+                });
+                if (retryRun.done?.persistence) {
+                  const line = formatDbPersistLog(retryRun.done.persistence);
+                  setLiveFlat((prev) => [
+                    ...prev,
+                    {
+                      epicKey: 'BEHAVE',
+                      epicTitle: 'Behave test run',
+                      t: formatLogTime(),
+                      kind: line.kind,
+                      msg: line.msg,
+                    },
+                  ]);
+                }
               }
 
               parserRef.current.flush();
