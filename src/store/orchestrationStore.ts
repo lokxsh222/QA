@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import type { JiraEpicRow, JiraStoryRow } from '@/api/jiraBrowse';
-import type { PersistedExecuteStepSnapshot } from '@/lib/executeStepSnapshot';
 
 const SESSION_KEY = 'qa_agent_session_id';
 const JIRA_TOKEN_KEY = 'jira_access_token';
@@ -49,8 +48,6 @@ interface OrchestrationState {
   bulkHierarchy: unknown[];
   stats: { features: string; scenarios: string; steps: string };
   jiraProjectKey: string;
-  /** Jira Cloud site origin from `/api/jira/projects` or PAT (e.g. https://acme.atlassian.net). */
-  jiraSiteUrl: string;
   jiraEpicKeys: string[];
   jiraEpicOptions: JiraEpicRow[];
   jiraStories: JiraStoryRow[];
@@ -64,8 +61,6 @@ interface OrchestrationState {
   intentPlansByStory: Record<string, unknown[]>;
   /** Snapshot when leaving Retest configure so execution step keeps checkbox scope after remount. */
   retestSelection: { bugIds: string[]; sanityIds: string[] } | null;
-  /** Step 5 Execute UI — progress, logs, pass/fail counts for resume across logout. */
-  executeStepSnapshot: PersistedExecuteStepSnapshot | null;
 
   resetRun: () => void;
   setSessionId: (id: string) => void;
@@ -78,7 +73,6 @@ interface OrchestrationState {
   setBulkHierarchy: (h: unknown[]) => void;
   setStats: (s: { features: string; scenarios: string; steps: string }) => void;
   setJiraProjectKey: (k: string) => void;
-  setJiraSiteUrl: (url: string | null) => void;
   setJiraEpicKeys: (keys: string[]) => void;
   setJiraEpicOptions: (epics: JiraEpicRow[]) => void;
   setJiraStories: (rows: JiraStoryRow[]) => void;
@@ -90,7 +84,6 @@ interface OrchestrationState {
   setUploadMessage: (msg: string | null, type: 'loading' | 'success' | 'error' | null) => void;
   setIntentPlanForStory: (storyId: string, plan: unknown[] | null | undefined) => void;
   setRetestSelection: (sel: { bugIds: string[]; sanityIds: string[] } | null) => void;
-  setExecuteStepSnapshot: (snap: PersistedExecuteStepSnapshot | null) => void;
 }
 
 const defaultStats = { features: '-', scenarios: '-', steps: '-' };
@@ -102,7 +95,6 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
   bulkHierarchy: [],
   stats: { ...defaultStats },
   jiraProjectKey: '',
-  jiraSiteUrl: '',
   jiraEpicKeys: [],
   jiraEpicOptions: [],
   jiraStories: [],
@@ -114,7 +106,6 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
   uploadMessageType: null,
   intentPlansByStory: {},
   retestSelection: null,
-  executeStepSnapshot: null,
 
   resetRun: () =>
     set({
@@ -126,7 +117,6 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
       uploadMessageType: null,
       intentPlansByStory: {},
       retestSelection: null,
-      executeStepSnapshot: null,
     }),
 
   setSessionId: (id) => {
@@ -151,7 +141,6 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
       reportData: null,
       intentPlansByStory: {},
       retestSelection: null,
-      executeStepSnapshot: null,
     });
   },
 
@@ -187,7 +176,6 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
   setBulkHierarchy: (h) => set({ bulkHierarchy: Array.isArray(h) ? h : [] }),
   setStats: (s) => set({ stats: s }),
   setJiraProjectKey: (k) => set({ jiraProjectKey: k }),
-  setJiraSiteUrl: (url) => set({ jiraSiteUrl: (url || '').trim() }),
   setJiraEpicKeys: (keys) => set({ jiraEpicKeys: keys }),
   setJiraEpicOptions: (epics) => set({ jiraEpicOptions: epics }),
   setJiraStories: (rows) => set({ jiraStories: rows }),
@@ -213,7 +201,6 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
     set({
       retestSelection: sel && (sel.bugIds.length > 0 || sel.sanityIds.length > 0) ? sel : null,
     }),
-  setExecuteStepSnapshot: (snap) => set({ executeStepSnapshot: snap }),
 }));
 
 export const QA_AGENT_SESSION_STORAGE_KEY = SESSION_KEY;

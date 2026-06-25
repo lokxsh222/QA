@@ -2,20 +2,21 @@
  * BFF URL helpers — parity with QA-Agent-Frontend/src/apiBase.js
  */
 
-/** AKS QA gateway origin; used in production builds when VITE_* env vars are unset. Path prefix is API_ROOT_PATH (/qa-agent-backend). */
-const DEFAULT_PROD_BFF_ORIGIN = 'https://az-qa.phtn.ai';
+/** Azure ACA QA backend; used in production builds when VITE_* env vars are unset. */
+const HARDCODED_ACA_BFF_ORIGIN =
+  'https://qa-agent-backend.wonderfulmeadow-636ac82e.centralus.azurecontainerapps.io';
 
 function trimOrigin(v: string): string {
   return v.trim().replace(/\/$/, '');
 }
 
 const rawFromEnv = import.meta.env.VITE_API_BASE ? trimOrigin(String(import.meta.env.VITE_API_BASE)) : '';
-export const API_BASE = rawFromEnv || (import.meta.env.PROD ? DEFAULT_PROD_BFF_ORIGIN : '');
+export const API_BASE = rawFromEnv || (import.meta.env.PROD ? HARDCODED_ACA_BFF_ORIGIN : '');
 
 const BFF_ORIGIN = (() => {
   const fromEnv = import.meta.env.VITE_BFF_ORIGIN ? trimOrigin(String(import.meta.env.VITE_BFF_ORIGIN)) : '';
   if (fromEnv) return fromEnv;
-  if (import.meta.env.PROD) return DEFAULT_PROD_BFF_ORIGIN;
+  if (import.meta.env.PROD) return HARDCODED_ACA_BFF_ORIGIN;
   return '';
 })();
 
@@ -23,33 +24,15 @@ const PROXY_BFF = String(import.meta.env.VITE_PROXY_TARGET || '')
   .trim()
   .replace(/\/$/, '');
 
-/** BFF path prefix behind AKS ingress (e.g. /qa-agent-backend). Empty disables prefixing. */
-export const API_ROOT_PATH = (() => {
-  const raw = import.meta.env.VITE_API_ROOT_PATH;
-  if (raw === undefined || raw === null) return '/qa-agent-backend';
-  const trimmed = String(raw).trim();
-  if (!trimmed) return '';
-  return trimmed.startsWith('/') ? trimmed.replace(/\/$/, '') : `/${trimmed.replace(/\/$/, '')}`;
-})();
-
-function withRoot(path: string): string {
-  const p = path.startsWith('/') ? path : `/${path}`;
-  if (API_ROOT_PATH && !p.startsWith(API_ROOT_PATH)) {
-    return `${API_ROOT_PATH}${p}`;
-  }
-  return p;
-}
-
 export function apiUrl(path: string): string {
-  const rooted = withRoot(path);
-  if (!rooted.startsWith('/')) {
-    return API_BASE ? `${API_BASE}/${rooted}` : rooted;
+  if (!path.startsWith('/')) {
+    return API_BASE ? `${API_BASE}/${path}` : path;
   }
-  return API_BASE ? `${API_BASE}${rooted}` : rooted;
+  return API_BASE ? `${API_BASE}${path}` : path;
 }
 
 export function bffAbsoluteUrl(path: string): string {
-  const p = withRoot(path.startsWith('/') ? path : `/${path}`);
+  const p = path.startsWith('/') ? path : `/${path}`;
   if (BFF_ORIGIN) {
     return `${BFF_ORIGIN}${p}`;
   }

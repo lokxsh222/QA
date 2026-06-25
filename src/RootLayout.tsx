@@ -6,7 +6,6 @@ import Dashboard from '@/pages/Dashboard';
 import ForgotPasswordPage from '@/pages/ForgotPasswordPage';
 import LoginPage from '@/pages/LoginPage';
 import ConnectJiraPage from '@/pages/ConnectJiraPage';
-import JiraOAuthCallbackPage from '@/pages/JiraOAuthCallbackPage';
 import ProjectsPage from '@/pages/ProjectsPage';
 import { ExecuteWorkflowView } from './ExecuteWorkflowView';
 import { useWizardStore } from '@/store/wizardStore';
@@ -17,15 +16,6 @@ import { fetchJiraMyself, fetchJiraProfileAvatarBlobUrl } from '@/api/jiraUser';
 import type { Project } from '@shared/schema';
 import SettingsPage from '@/pages/SettingsPage';
 import { upsertProjectRegistry } from '@/lib/projectRegistry';
-import {
-  persistWorkflowSessionState,
-  flushWorkflowSessionState,
-  flushWorkflowSessionStateAsync,
-  markWorkflowSessionForceHydrate,
-} from '@/lib/workflowSessionSync';
-import type { WorkflowSessionRow } from '@/api/workflowSessions';
-import { fetchWorkflowSessionState } from '@/api/workflowSessions';
-import { applyWorkflowState } from '@/lib/workflowStateCapture';
 import { fetchHealth } from '@/api/health';
 import { clearJiraGateSkipped, isJiraGateSkipped } from '@/lib/jiraGate';
 
@@ -112,13 +102,6 @@ export function RootLayout() {
           return;
         }
         useUserStore.getState().setProfileImageSrc(blobUrl);
-        const sid = useOrchestrationStore.getState().sessionId;
-        if (sid) {
-          void persistWorkflowSessionState(sid, {
-            status: 'IN_PROGRESS',
-            metadataOnly: true,
-          });
-        }
       } catch {
         /* keep name from applyLoginEmail on password login, or empty */
       }
@@ -177,11 +160,6 @@ export function RootLayout() {
     );
   }
 
-  // OAuth callback route - must be accessible even without auth (popup window context)
-  if (location === '/jira-oauth-callback' || location.startsWith('/jira-oauth-callback?')) {
-    return <JiraOAuthCallbackPage />;
-  }
-
   if (!isAuthenticated) {
     if (location === '/forgot-password') {
       return <ForgotPasswordPage />;
@@ -195,12 +173,10 @@ export function RootLayout() {
 
   const handleNavigate = (route: NavRoute) => {
     if (shellNavLocked) return;
-    if (currentRoute === 'execute-workflow' && route !== 'execute-workflow') {
-      flushWorkflowSessionState(useOrchestrationStore.getState().sessionId);
-    }
     if (route === 'execute-workflow') {
-      const pid = useWizardStore.getState().projectId || useOrchestrationStore.getState().sessionId;
-      navigate(pid ? `/workflow/${encodeURIComponent(pid)}` : '/workflow');
+      // Sidebar "Execute Workflow" click: resume existing project if any
+      const pid = useWizardStore.getState().projectId;
+      navigate(pid ? `/workflow/${pid}` : '/workflow');
     } else {
       navigate(routeToPath(route));
     }
@@ -211,50 +187,15 @@ export function RootLayout() {
     useWizardStore.getState().resetWizard();
     useOrchestrationStore.getState().ensureNewSession();
     const sessionId = useOrchestrationStore.getState().sessionId;
-    const displayName = useUserStore.getState().displayName;
     upsertProjectRegistry({
       sessionId,
       name: 'New QA workspace',
-      qaLead: displayName || '',
+      qaLead: '',
       pipelineStatus: 'prd_analyzed',
       currentStep: 1,
     });
-    void persistWorkflowSessionState(sessionId, {
-      session_display_name: 'New QA workspace',
-      workflow_step: 1,
-      status: 'IN_PROGRESS',
-      created_by_display_name: displayName || undefined,
-    });
     useOrchestrationStore.getState().resetRun();
     navigate(`/workflow/${encodeURIComponent(sessionId)}`);
-  };
-
-  const resumeWorkflowSession = (session: WorkflowSessionRow) => {
-    const sessionId = (session.session_id || '').trim();
-    if (!sessionId) return;
-    const metaStep = Math.max(1, Math.min(7, Number(session.workflow_step) || 1));
-    const jiraKey = (session.jira_project_key || '').trim();
-    useOrchestrationStore.getState().setSessionId(sessionId);
-    useWizardStore.getState().updateProjectSetup({
-      name: (session.session_display_name || session.jira_project_name || jiraKey || sessionId).trim(),
-    });
-    if (jiraKey) {
-      useWizardStore.getState().updateExecutionSetup({
-        projectId: jiraKey,
-        feature: '',
-        sprint: '',
-        primaryJiraBoardId: null,
-      });
-    }
-    void (async () => {
-      const savedState = await fetchWorkflowSessionState(sessionId);
-      applyWorkflowState(savedState as never);
-      const stateStep = Number((savedState as { workflowStep?: number })?.workflowStep) || metaStep;
-      const step = Math.max(metaStep, stateStep);
-      useWizardStore.getState().resumeExistingProject(sessionId, step);
-      markWorkflowSessionForceHydrate(sessionId);
-      navigate(`/workflow/${encodeURIComponent(sessionId)}`);
-    })();
   };
 
   const openProjectInWorkflow = (project: Project) => {
@@ -268,20 +209,12 @@ export function RootLayout() {
         projectId: jiraKey,
         feature: '',
         sprint: '',
-        primaryJiraBoardId: null,
       });
       useWizardStore.getState().updateProjectSetup({
         name: (project.name || jiraKey).trim(),
         domain: project.domain || '',
         platform: project.platform || '',
         description: project.description || '',
-      });
-      void persistWorkflowSessionState(sessionId, {
-        jira_project_key: jiraKey,
-        jira_project_name: (project.name || jiraKey).trim(),
-        session_display_name: (project.name || jiraKey).trim(),
-        workflow_step: 1,
-        status: 'IN_PROGRESS',
       });
       navigate(`/workflow/${encodeURIComponent(sessionId)}`);
       return;
@@ -302,23 +235,13 @@ export function RootLayout() {
       description: project.description || '',
     });
     useWizardStore.getState().resumeExistingProject(sessionWorkspace, step);
-    const resumeJiraKey = (project.jiraProjectKey || '').trim();
-    if (resumeJiraKey) {
-      useWizardStore.getState().updateExecutionSetup({
-        projectId: resumeJiraKey,
-        primaryJiraBoardId: null,
-      });
-    }
     navigate(`/workflow/${encodeURIComponent(sessionWorkspace)}`);
   };
 
   const logout = () => {
-    void (async () => {
-      await flushWorkflowSessionStateAsync(useOrchestrationStore.getState().sessionId);
-      clearJiraGateSkipped();
-      useAuthStore.getState().logout();
-      navigate('/');
-    })();
+    clearJiraGateSkipped();
+    useAuthStore.getState().logout();
+    navigate('/');
   };
 
   return (
@@ -335,7 +258,7 @@ export function RootLayout() {
             className="sticky top-0 z-10 border-b border-amber-500/35 bg-amber-950/40 px-4 py-2 text-center text-sm text-amber-100"
             role="status"
           >
-            QA Agent backend is not reachable at <code className="text-xs">/qa-agent-backend/health</code>. Start the BFF or check the
+            QA Agent backend is not reachable at <code className="text-xs">/health</code>. Start the BFF or check the
             Vite proxy / <code className="text-xs">VITE_API_BASE</code>.
           </div>
         ) : null}
@@ -344,7 +267,6 @@ export function RootLayout() {
           <ProjectsPage
             onStartNew={startNewProject}
             onOpenProject={openProjectInWorkflow}
-            onResumeWorkflowSession={resumeWorkflowSession}
           />
         )}
         {currentRoute === 'execute-workflow' && (

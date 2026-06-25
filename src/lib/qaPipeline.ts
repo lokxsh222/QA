@@ -449,6 +449,30 @@ export function getMappedParsedFeaturesForFile(
   return null;
 }
 
+/** Feature file payloads for governance coverage (path + raw Gherkin content). */
+export function extractFeatureFilesForStoryFromBulkHierarchy(
+  hierarchy: unknown[],
+  storyId: string
+): { path: string; content: string }[] {
+  const sid = String(storyId).trim();
+  const out: { path: string; content: string }[] = [];
+  for (const epic of hierarchy || []) {
+    const e = epic as {
+      stories?: { storyId?: string; features?: { fileName?: string; content?: string }[] }[];
+    };
+    for (const story of e.stories || []) {
+      if (String(story.storyId) !== sid) continue;
+      for (const mf of story.features || []) {
+        const content = typeof mf.content === 'string' ? mf.content : '';
+        if (!content.trim()) continue;
+        const fileName = String(mf.fileName || 'generated.feature').trim() || 'generated.feature';
+        out.push({ path: fileName, content });
+      }
+    }
+  }
+  return out;
+}
+
 /** Attach governance `coverage_analysis` to the matching story in bulkHierarchy (immutable). */
 export function mergeCoverageAnalysisIntoStory(
   hierarchy: unknown[],

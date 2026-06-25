@@ -20,7 +20,6 @@ interface UserState {
   displayName: string;
   firstName: string;
   lastName: string;
-  accountId: string;
   /** Object URL from BFF avatar bytes, or a public https URL if ever set. */
   profileImageSrc: string | null;
   /** Derive friendly name from sign-in email when Jira profile is unavailable. */
@@ -35,7 +34,6 @@ const emptyProfile = {
   displayName: '',
   firstName: '',
   lastName: '',
-  accountId: '',
   profileImageSrc: null as string | null,
 };
 
@@ -57,10 +55,10 @@ export const useUserStore = create<UserState>((set) => ({
     }),
   applyJiraMyself: (me) =>
     set((state) => {
-      const { displayName, firstName, lastName, accountId } = normalizeJiraMyself(me);
-      if (!displayName && !accountId) return state;
+      const { displayName, firstName, lastName } = normalizeJiraMyself(me);
+      if (!displayName) return state;
       revokeBlobIfNeeded(state.profileImageSrc);
-      return { displayName, firstName, lastName, accountId, profileImageSrc: null };
+      return { displayName, firstName, lastName, profileImageSrc: null };
     }),
   setProfileImageSrc: (url) =>
     set((state) => {

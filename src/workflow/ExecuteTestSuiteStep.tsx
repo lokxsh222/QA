@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
   CircleCheck,
-  ExternalLink,
   Loader2,
   RotateCcw,
   Upload,
@@ -20,26 +20,16 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
-import {
-  jiraIssueBrowseUrl,
-  jiraSoftwareProjectBoardUrl,
-  looksLikeJiraProjectKey,
-  projectKeyFromIssueKey,
-} from '@/lib/jiraLinks';
 import { apiUrl, bffAbsoluteUrl } from '@/apiBase';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { useWizardStore } from '@/store/wizardStore';
-import { streamRunTests } from '@/api/runTests';
-import { fetchLatestReport, fetchSessionRunMeta } from '@/api/reports';
-import {
-  liveFlatFromStdout,
-  trimExecuteLogLines,
-  durationMsFromRunMeta,
-  type PersistedExecuteStepSnapshot,
-} from '@/lib/executeStepSnapshot';
-import { commitExecuteStepSnapshot } from '@/lib/workflowSessionSync';
-import { persistWorkflowExecutionToDatabase } from '@/lib/persistWorkflowExecution';
-import { fetchJiraMyself } from '@/api/jiraUser';
+import { persistExecutionResults, streamFrontendPocRun, streamRunTests } from '@/api/runTests';
+import { isWebAppApplicationType } from '@/lib/applicationType';
+import { persistWebAppRunResults } from '@/lib/webAppRunPersistence';
+import { frontendPocVideoUrl } from '@/lib/frontendPocVideo';
+import { LiveLogLineView } from '@/workflow/LiveLogLineView';
+import { buildExecutePersistFields, formatDbPersistLog } from '@/lib/executeDbPersist';
+import { fetchLatestReport } from '@/api/reports';
 import {
   aggregateScenarioStats,
   applyBehaveReportScenarioPatch,
@@ -61,7 +51,6 @@ import { createScenarioParser, buildScenarioLabel } from '@/lib/behaveStreamScen
 import { completedStoryIdsForRun } from '@/lib/storyKeysEligible';
 import { publishFailedBugsToJira } from '@/api/publish';
 import { resolveStoryTestingUrl } from '@/lib/testingUrl';
-import { fetchJiraActiveSprints, pickJiraPrimaryBoardId } from '@/api/jiraBrowse';
 
 const ACCENT_BTN =
   'bg-[#d4a574] text-[#1a1a1a] hover:bg-[#c49a6c] dark:bg-[#d4a574] dark:text-[#1a1a1a] font-semibold';
@@ -93,6 +82,7 @@ interface EpicLogLine {
   t: string;
   kind: LogKind;
   msg: string;
+  videoUrl?: string;
 }
 
 function normScenarioLabel(s: string): string {
@@ -111,7 +101,47 @@ function runningLabelFromParserState(st: {
   if (st.stepPulse && st.currentScenarioTitle) {
     return buildScenarioLabel(st.lastFeatureName, st.currentScenarioTitle);
   }
+  if (st.stepPulse && st.lastFeatureName) {
+    return buildScenarioLabel(st.lastFeatureName, '…');
+  }
   return null;
+}
+
+type ScenarioParserState = {
+  active: boolean;
+  stepPulse: boolean;
+  completedPass: number;
+  completedFail: number;
+  summaryScenarioCap: number;
+  lastFeatureName: string;
+  currentScenarioTitle: string;
+  passedScenarioLabels: string[];
+  failedScenarioLabels: string[];
+};
+
+function effectiveStreamCap(streamTotal: number, st: ScenarioParserState): number {
+  const inFlight = st.completedPass + st.completedFail + (st.active || st.stepPulse ? 1 : 0);
+  if (streamTotal > 0 && st.summaryScenarioCap > 0) {
+    return Math.max(Math.min(streamTotal, st.summaryScenarioCap), inFlight);
+  }
+  if (streamTotal > 0) return Math.max(streamTotal, inFlight);
+  if (st.summaryScenarioCap > 0) return Math.max(st.summaryScenarioCap, inFlight);
+  return inFlight;
+}
+
+function failedRowsFromParserLabels(labels: string[]): FailedRow[] {
+  return labels.map((label, i) => {
+    const parts = label.split(' — ');
+    const scenarioName = (parts.length > 1 ? parts[parts.length - 1] : label).trim() || label;
+    const scenarioReportKey = behaveScenarioReportKey('generated.feature', scenarioName);
+    return {
+      id: stableFailedRowId(scenarioReportKey) || `fail-${i + 1}`,
+      title: label,
+      behaveScenarioName: scenarioName,
+      scenarioReportKey,
+      retryCount: 0,
+    };
+  });
 }
 
 interface FailedRow {
@@ -206,19 +236,19 @@ function formatElapsed(ms: number): string {
   return `${m}:${s.toString().padStart(2, '0')}.${cs}`;
 }
 
-type FlatLogRow = { epicKey: string; epicTitle: string; t: string; kind: LogKind; msg: string };
+type FlatLogRow = { epicKey: string; epicTitle: string; t: string; kind: LogKind; msg: string; videoUrl?: string };
 
 function groupLinesForDisplay(flat: FlatLogRow[]) {
   const order: string[] = [];
   const bucket = new Map<string, { epicTitle: string; lines: EpicLogLine[] }>();
 
   for (const row of flat) {
-    const { epicKey, epicTitle, t, kind, msg } = row;
+    const { epicKey, epicTitle, t, kind, msg, videoUrl } = row;
     if (!bucket.has(epicKey)) {
       order.push(epicKey);
       bucket.set(epicKey, { epicTitle, lines: [] });
     }
-    bucket.get(epicKey)!.lines.push({ t, kind, msg });
+    bucket.get(epicKey)!.lines.push({ t, kind, msg, videoUrl });
   }
 
   return order.map((k) => ({
@@ -287,17 +317,10 @@ export function ExecuteTestSuiteStep({
   const bulkHierarchy = useOrchestrationStore((s) => s.bulkHierarchy);
   const primaryJiraIssueKey = useOrchestrationStore((s) => s.primaryJiraIssueKey);
   const jiraAccessToken = useOrchestrationStore((s) => s.jiraAccessToken);
-  const jiraSiteUrl = useOrchestrationStore((s) => s.jiraSiteUrl);
   const stats = useOrchestrationStore((s) => s.stats);
   const reportData = useOrchestrationStore((s) => s.reportData);
   const setReportData = useOrchestrationStore((s) => s.setReportData);
   const setBulkHierarchy = useOrchestrationStore((s) => s.setBulkHierarchy);
-  const executeStepSnapshot = useOrchestrationStore((s) => s.executeStepSnapshot);
-
-  const wizardProjectId = useWizardStore((s) => s.executionSetup.projectId);
-  /** Epic scope from Execution Setup (Jira epic issue key when narrowed). */
-  const wizardEpicKey = useWizardStore((s) => s.executionSetup.feature);
-  const wizardPrimaryJiraBoardId = useWizardStore((s) => s.executionSetup.primaryJiraBoardId);
 
   /** Same keys the user generated tests for in step 3 (`completed` in hierarchy); else primary Jira key fallback. */
   const storiesGeneratedForRun = useMemo(() => {
@@ -306,6 +329,18 @@ export function ExecuteTestSuiteStep({
     const p = (primaryJiraIssueKey || '').trim();
     return p ? [p] : [];
   }, [bulkHierarchy, primaryJiraIssueKey]);
+
+  /** Shared fields for Behave stream + Postgres persistence (backend uses existing tables). */
+  const executeRunPersistOpts = useMemo(
+    () =>
+      buildExecutePersistFields({
+        sessionId: sessionId || '',
+        storyIds: storiesGeneratedForRun,
+        primaryJiraIssueKey: primaryJiraIssueKey || '',
+        jiraAccessToken,
+      }),
+    [sessionId, primaryJiraIssueKey, storiesGeneratedForRun, jiraAccessToken]
+  );
 
   const jiraSummaryByKey = useMemo(() => new Map(jiraStories.map((r) => [r.key, r.summary || ''])), [jiraStories]);
 
@@ -370,58 +405,6 @@ export function ExecuteTestSuiteStep({
   const finalElapsedRef = useRef<number>(0);
 
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
-  const liveFlatRef = useRef<FlatLogRow[]>([]);
-  const failedRowsRef = useRef<FailedRow[]>([]);
-  const passedCountRef = useRef(0);
-  const failedCountRef = useRef(0);
-  const passedLabelsRef = useRef<string[]>([]);
-  const liveFailedLabelsRef = useRef<string[]>([]);
-  const progressPctRef = useRef(0);
-
-  liveFlatRef.current = liveFlat;
-  failedRowsRef.current = failedRows;
-  passedCountRef.current = passedCountDisplay;
-  failedCountRef.current = failedCountDisplay;
-  passedLabelsRef.current = passedDetailLabels;
-  liveFailedLabelsRef.current = liveFailedLabels;
-  progressPctRef.current = progressPct;
-
-  const buildExecuteSnapshot = useCallback(
-    (elapsedOverride: number, phaseValue: PersistedExecuteStepSnapshot['phase'] = 'complete'): PersistedExecuteStepSnapshot => ({
-      phase: phaseValue,
-      progressPct: phaseValue === 'complete' ? 100 : progressPctRef.current,
-      elapsedMs: elapsedOverride,
-      queuedCount,
-      passedCountDisplay: passedCountRef.current,
-      failedCountDisplay: failedCountRef.current,
-      passedDetailLabels: [...passedLabelsRef.current],
-      liveFailedLabels: [...liveFailedLabelsRef.current],
-      liveFlat: trimExecuteLogLines(liveFlatRef.current),
-      failedRows: failedRowsRef.current.map((row) => ({ ...row })),
-      publishPhase,
-      publishedBugs,
-    }),
-    [queuedCount, publishPhase, publishedBugs]
-  );
-
-  const finalizeExecutionDuration = useCallback(async (sid: string): Promise<number> => {
-    const clientElapsed =
-      (runStartedAtRef.current ? Date.now() - runStartedAtRef.current : 0) || finalElapsedRef.current || elapsedMs;
-    const meta = await fetchSessionRunMeta(sid);
-    return durationMsFromRunMeta(meta, clientElapsed);
-  }, [elapsedMs]);
-
-  const persistExecutionSnapshotNow = useCallback(
-    async (elapsedOverride: number) => {
-      const sid = (sessionId || '').trim();
-      if (!sid) return;
-      progressPctRef.current = 100;
-      setProgressPct(100);
-      const snap = buildExecuteSnapshot(elapsedOverride, 'complete');
-      await commitExecuteStepSnapshot(sid, snap);
-    },
-    [sessionId, buildExecuteSnapshot]
-  );
 
   useEffect(() => {
     return () => {
@@ -440,10 +423,6 @@ export function ExecuteTestSuiteStep({
 
   useEffect(() => {
     if (phase === 'idle') {
-      const saved = useOrchestrationStore.getState().executeStepSnapshot;
-      if (saved?.phase === 'complete') {
-        return;
-      }
       setElapsedMs(0);
       finalElapsedRef.current = 0;
       runStartedAtRef.current = null;
@@ -482,220 +461,11 @@ export function ExecuteTestSuiteStep({
 
   const executionComplete = phase === 'complete';
   const isRunning = phase === 'running';
-  const executionRestoredRef = useRef(false);
-
-  const hydrateFromBehaveSnapshot = useCallback(
-    (rep: unknown) => {
-      lastMergedReportRef.current = rep;
-      setReportData(rep);
-      const feats = getBehaveFeatureList(rep);
-      const cur = useOrchestrationStore.getState().bulkHierarchy;
-      if (Array.isArray(cur) && cur.length > 0 && feats.length > 0) {
-        setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, feats));
-      }
-      const agg = aggregateScenarioStats(feats);
-      setFailedRows(failedRowsFromReport(rep, retryLedgerRef.current));
-      setPassedDetailLabels(listScenarioLabelsFromBehaveReport(rep, 'passed'));
-      setLiveFailedLabels([]);
-      setPassedCountDisplay(agg.passed);
-      setFailedCountDisplay(agg.failed);
-    },
-    [setBulkHierarchy, setReportData]
-  );
-
-  const applyPersistedExecuteSnapshot = useCallback((snap: PersistedExecuteStepSnapshot) => {
-    const progress = snap.phase === 'complete' ? 100 : snap.progressPct;
-    setPhase(snap.phase);
-    setProgressPct(progress);
-    progressPctRef.current = progress;
-    setElapsedMs(snap.elapsedMs);
-    finalElapsedRef.current = snap.elapsedMs;
-    setQueuedCount(snap.queuedCount);
-    setPassedCountDisplay(snap.passedCountDisplay);
-    setFailedCountDisplay(snap.failedCountDisplay);
-    setPassedDetailLabels(snap.passedDetailLabels);
-    setLiveFailedLabels(snap.liveFailedLabels);
-    setLiveFlat(snap.liveFlat as FlatLogRow[]);
-    setFailedRows(snap.failedRows as FailedRow[]);
-    setParserRunning(0);
-    setRunningScenarioLabel(null);
-    if (snap.publishPhase) setPublishPhase(snap.publishPhase);
-    if (snap.publishedBugs) setPublishedBugs(snap.publishedBugs);
-  }, []);
-
-  /** Restore completed execution UI when resuming a session or navigating back from later steps. */
-  useEffect(() => {
-    if (executionRestoredRef.current || phase === 'running') return;
-    const sid = (sessionId || '').trim();
-    if (!sid) return;
-
-    let cancelled = false;
-    void (async () => {
-      let snap = useOrchestrationStore.getState().executeStepSnapshot;
-      if (snap?.phase === 'complete') {
-        if (cancelled) return;
-        const meta = await fetchSessionRunMeta(sid);
-        if (cancelled) return;
-        const elapsed = durationMsFromRunMeta(meta, snap.elapsedMs || 0);
-        snap = {
-          ...snap,
-          elapsedMs: elapsed > 0 ? elapsed : snap.elapsedMs,
-          progressPct: 100,
-        };
-        applyPersistedExecuteSnapshot(snap);
-        executionRestoredRef.current = true;
-        return;
-      }
-
-      if (phase !== 'idle') return;
-
-      let rep = useOrchestrationStore.getState().reportData ?? reportData;
-      if (!rep) {
-        rep = await fetchLatestReport(sid);
-        if (cancelled || !rep) return;
-        setReportData(rep);
-      }
-
-      const feats = getBehaveFeatureList(rep);
-      if (feats.length === 0) return;
-
-      hydrateFromBehaveSnapshot(rep);
-      const meta = await fetchSessionRunMeta(sid);
-      if (cancelled) return;
-
-      const duration = durationMsFromRunMeta(
-        meta,
-        finalElapsedRef.current || elapsedMs
-      );
-      if (duration > 0) {
-        setElapsedMs(duration);
-        finalElapsedRef.current = duration;
-      }
-
-      const stdout = String(meta?.stdout || '').trim();
-      if (stdout) {
-        setLiveFlat(liveFlatFromStdout(stdout, inferLogKind) as FlatLogRow[]);
-      }
-
-      setQueuedCount(0);
-      setParserRunning(0);
-      setProgressPct(100);
-      progressPctRef.current = 100;
-      setPhase('complete');
-      void persistExecutionSnapshotNow(duration > 0 ? duration : finalElapsedRef.current || elapsedMs);
-      executionRestoredRef.current = true;
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    sessionId,
-    reportData,
-    executeStepSnapshot,
-    phase,
-    applyPersistedExecuteSnapshot,
-    hydrateFromBehaveSnapshot,
-    setReportData,
-    persistExecutionSnapshotNow,
-  ]);
-
-  /** Persist execute snapshot when leaving step 5 (e.g. advancing to retest). */
-  useEffect(() => {
-    return () => {
-      const sid = (sessionId || '').trim();
-      if (!sid || phase !== 'complete') return;
-      const elapsed = finalElapsedRef.current || elapsedMs;
-      void persistExecutionSnapshotNow(elapsed);
-    };
-  }, [sessionId, phase, elapsedMs, persistExecutionSnapshotNow]);
-
-  /** Re-persist execute snapshot when publish state changes after completion. */
-  useEffect(() => {
-    if (phase !== 'complete') return;
-    const sid = (sessionId || '').trim();
-    if (!sid) return;
-    const elapsed = finalElapsedRef.current || elapsedMs;
-    if (elapsed <= 0) return;
-    void persistExecutionSnapshotNow(elapsed);
-  }, [phase, sessionId, elapsedMs, publishPhase, publishedBugs, persistExecutionSnapshotNow]);
 
   const resolvedRunStoryId = useMemo(
     () => (storiesGeneratedForRun[0] || (primaryJiraIssueKey || '').trim()),
     [storiesGeneratedForRun, primaryJiraIssueKey]
   );
-
-  const effectiveJiraProjectKey = useMemo(() => {
-    const raw = (wizardProjectId || '').trim();
-    const fromWizard = raw && raw !== '_none' && looksLikeJiraProjectKey(raw) ? raw : '';
-    const fromStory = projectKeyFromIssueKey((resolvedRunStoryId || '').trim()) || '';
-    return fromWizard || fromStory;
-  }, [wizardProjectId, resolvedRunStoryId]);
-
-  const boardIdFromWizard = useMemo(() => {
-    const raw = (wizardProjectId || '').trim();
-    if (!raw || raw === '_none' || !looksLikeJiraProjectKey(raw)) return null;
-    const b = wizardPrimaryJiraBoardId;
-    return typeof b === 'number' && Number.isFinite(b) && b > 0 ? b : null;
-  }, [wizardProjectId, wizardPrimaryJiraBoardId]);
-
-  const [lazyJiraBoardId, setLazyJiraBoardId] = useState<number | null>(null);
-
-  useEffect(() => {
-    const epic = (wizardEpicKey || '').trim();
-    if (epic && projectKeyFromIssueKey(epic)) {
-      setLazyJiraBoardId(null);
-      return;
-    }
-    if (boardIdFromWizard != null) {
-      setLazyJiraBoardId(null);
-      return;
-    }
-    const envRaw = import.meta.env.VITE_JIRA_SITE_URL;
-    const envSite = typeof envRaw === 'string' ? envRaw.trim().replace(/\/$/, '') : '';
-    const site = ((jiraSiteUrl || '').trim().replace(/\/$/, '') || envSite).trim();
-    const pk = effectiveJiraProjectKey;
-    if (!site || !pk) {
-      setLazyJiraBoardId(null);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      try {
-        const { primaryBoardId, sprints } = await fetchJiraActiveSprints(pk, jiraAccessToken);
-        const board = pickJiraPrimaryBoardId(primaryBoardId, sprints);
-        if (!cancelled) setLazyJiraBoardId(board);
-      } catch {
-        if (!cancelled) setLazyJiraBoardId(null);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [boardIdFromWizard, jiraSiteUrl, jiraAccessToken, effectiveJiraProjectKey, wizardEpicKey]);
-
-  const jiraExternalLink = useMemo(() => {
-    const envRaw = import.meta.env.VITE_JIRA_SITE_URL;
-    const envSite = typeof envRaw === 'string' ? envRaw.trim().replace(/\/$/, '') : '';
-    const site = ((jiraSiteUrl || '').trim().replace(/\/$/, '') || envSite).trim();
-    if (!site) return null;
-    const epic = (wizardEpicKey || '').trim();
-    if (epic && projectKeyFromIssueKey(epic)) {
-      return {
-        href: jiraIssueBrowseUrl(site, epic),
-        title: 'Open the selected epic in Jira in a new tab',
-        label: 'Go to Jira Epic',
-      } as const;
-    }
-    const key = effectiveJiraProjectKey;
-    if (!key) return null;
-    const boardId = boardIdFromWizard ?? lazyJiraBoardId;
-    return {
-      href: jiraSoftwareProjectBoardUrl(site, key, boardId),
-      title: 'Open this project in Jira in a new tab',
-      label: 'Go to Jira Project',
-    } as const;
-  }, [jiraSiteUrl, wizardEpicKey, effectiveJiraProjectKey, boardIdFromWizard, lazyJiraBoardId]);
 
   const statsScenarioTotal = useMemo(() => {
     const n = parseInt(String(stats.scenarios).replace(/\D/g, ''), 10);
@@ -843,14 +613,16 @@ export function ExecuteTestSuiteStep({
                 },
               ]);
 
-              await streamRunTests({
+              const retryRun = await streamRunTests({
+                ...executeRunPersistOpts,
                 sessionId: sid,
                 apiBaseUrl: groupApi,
                 storyIds: [groupStoryKey],
                 storyId: groupStoryKey,
+                issueKey: groupStoryKey,
+                issueKeys: [groupStoryKey],
                 scenarioNames: batchBehaveNames,
                 signal,
-                accessToken: jiraAccessToken,
                 onLog: (channel, line) => {
                   parserRef.current.onLine(lineForScenarioParser(line));
                   const st = parserRef.current.state;
@@ -885,6 +657,19 @@ export function ExecuteTestSuiteStep({
                   ]);
                 },
               });
+              if (retryRun.done?.persistence) {
+                const line = formatDbPersistLog(retryRun.done.persistence);
+                setLiveFlat((prev) => [
+                  ...prev,
+                  {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: line.kind as LogKind,
+                msg: line.msg,
+              },
+                ]);
+              }
 
               parserRef.current.flush();
               const st = parserRef.current.state;
@@ -1095,57 +880,57 @@ export function ExecuteTestSuiteStep({
     void (async () => {
       const runSequential = usePerStorySequentialRuns;
 
+      const hydrateFromBehaveSnapshot = (rep: unknown) => {
+        lastMergedReportRef.current = rep;
+        setReportData(rep);
+        const feats = getBehaveFeatureList(rep);
+        const cur = useOrchestrationStore.getState().bulkHierarchy;
+        if (Array.isArray(cur) && cur.length > 0 && feats.length > 0) {
+          setBulkHierarchy(mergeTestExecutionIntoHierarchy(cur, feats));
+        }
+        const agg = aggregateScenarioStats(feats);
+        setFailedRows(failedRowsFromReport(rep, retryLedgerRef.current));
+        setPassedDetailLabels(listScenarioLabelsFromBehaveReport(rep, 'passed'));
+        setLiveFailedLabels([]);
+        setPassedCountDisplay(agg.passed);
+        setFailedCountDisplay(agg.failed);
+      };
+
       try {
         let consolidatedReport: unknown | null = null;
         let scenarioOffset = 0;
         const unifiedUrl = testingUrlByStory[storiesGeneratedForRun[0]];
-
-        let runnerAccountId: string | undefined;
-        let runnerDisplayName: string | undefined;
-        if (jiraAccessToken?.trim()) {
-          try {
-            const me = await fetchJiraMyself(jiraAccessToken);
-            if (typeof me.accountId === 'string' && me.accountId.trim()) {
-              runnerAccountId = me.accountId.trim();
-            }
-            if (typeof me.displayName === 'string' && me.displayName.trim()) {
-              runnerDisplayName = me.displayName.trim();
-            }
-          } catch {
-            /* runner attribution is best-effort */
-          }
-        }
-        const dbRunOpts = {
-          accessToken: jiraAccessToken,
-          runnerAccountId,
-          runnerDisplayName,
-        };
+        const webAppRun = isWebAppApplicationType(
+          useWizardStore.getState().executionSetup.applicationType
+        );
 
         const attachOnLog = (streamTotal: number) => (channel: 'stdout' | 'stderr', line: string) => {
           parserRef.current.onLine(lineForScenarioParser(line));
           const st = parserRef.current.state;
-          const cap =
-            streamTotal > 0 && st.summaryScenarioCap > 0
-              ? Math.min(streamTotal, st.summaryScenarioCap)
-              : streamTotal;
-          const run = (st.active || st.stepPulse) ? 1 : 0;
+          const cap = effectiveStreamCap(streamTotal, st);
+          const run = st.active || st.stepPulse ? 1 : 0;
           const done = st.completedPass + st.completedFail;
           const queued = cap > 0 ? Math.max(0, cap - done - run) : 0;
-          setQueuedCount(queued);
-          setPassedCountDisplay(st.completedPass);
-          setFailedCountDisplay(st.completedFail);
-          setParserRunning(run);
-          setPassedDetailLabels([...st.passedScenarioLabels]);
-          setLiveFailedLabels([...st.failedScenarioLabels]);
-          setRunningScenarioLabel(runningLabelFromParserState(st));
-          if (runSequential && totalScenarios > 0) {
-            const gDone = scenarioOffset + done + run;
-            setProgressPct(Math.min(99, Math.round((gDone / totalScenarios) * 100)));
-          } else if (cap > 0) {
-            setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
-          } else {
-            setProgressPct((p) => Math.min(95, p + 1));
-          }
+          flushSync(() => {
+            setQueuedCount(queued);
+            setPassedCountDisplay(st.completedPass);
+            setFailedCountDisplay(st.completedFail);
+            setParserRunning(run);
+            setPassedDetailLabels([...st.passedScenarioLabels]);
+            setLiveFailedLabels([...st.failedScenarioLabels]);
+            if (st.failedScenarioLabels.length > 0) {
+              setFailedRows(failedRowsFromParserLabels(st.failedScenarioLabels));
+            }
+            setRunningScenarioLabel(runningLabelFromParserState(st));
+            if (runSequential && totalScenarios > 0) {
+              const gDone = scenarioOffset + done + run;
+              setProgressPct(Math.min(99, Math.round((gDone / totalScenarios) * 100)));
+            } else if (cap > 0) {
+              setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
+            } else {
+              setProgressPct((p) => Math.min(95, p + 1));
+            }
+          });
           setLiveFlat((prev) => [
             ...prev,
             {
@@ -1158,16 +943,129 @@ export function ExecuteTestSuiteStep({
           ]);
         };
 
+        const attachOnVideo = (filename: string, scenario: string) => {
+          const url = frontendPocVideoUrl(filename);
+          if (!url) return;
+          setLiveFlat((prev) => [
+            ...prev,
+            {
+              epicKey: 'BEHAVE',
+              epicTitle: 'Playwright test run',
+              t: formatLogTime(),
+              kind: 'pass',
+              msg: scenario ? `Scenario recording · ${scenario}` : `Scenario recording · ${filename}`,
+              videoUrl: url,
+            },
+          ]);
+        };
+
+        if (webAppRun) {
+          if (totalScenarios > 0) {
+            setQueuedCount(totalScenarios);
+          }
+          setLiveFlat((prev) => [
+            ...prev,
+            {
+              epicKey: 'BEHAVE',
+              epicTitle: 'Playwright test run',
+              t: formatLogTime(),
+              kind: 'info',
+              msg: `Web App mode → POST ${bffAbsoluteUrl('/api/qa/frontend-poc/run/stream')} — ${unifiedUrl}`,
+            },
+          ]);
+          const pocRun = await streamFrontendPocRun({
+            frontendBaseUrl: unifiedUrl,
+            signal,
+            onLog: attachOnLog(totalScenarios),
+            onVideo: attachOnVideo,
+          });
+          parserRef.current.flush();
+          const stDone = parserRef.current.state;
+          setPassedCountDisplay(stDone.completedPass);
+          setFailedCountDisplay(stDone.completedFail);
+          setParserRunning(0);
+          setQueuedCount(0);
+          setPassedDetailLabels([...stDone.passedScenarioLabels]);
+          setLiveFailedLabels([...stDone.failedScenarioLabels]);
+          if (stDone.failedScenarioLabels.length > 0) {
+            setFailedRows(failedRowsFromParserLabels(stDone.failedScenarioLabels));
+          }
+          setRunningScenarioLabel(null);
+          try {
+            await persistWebAppRunResults({
+              sessionId,
+              storyIds: storiesGeneratedForRun,
+              bulkHierarchy: useOrchestrationStore.getState().bulkHierarchy,
+              passedScenarioLabels: stDone.passedScenarioLabels,
+              failedScenarioLabels: stDone.failedScenarioLabels,
+              returncode: pocRun.returncode,
+              frontendBaseUrl: unifiedUrl,
+              existingReport: useOrchestrationStore.getState().reportData,
+              setBulkHierarchy,
+              setReportData,
+            });
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Playwright test run',
+                t: formatLogTime(),
+                kind: 'info',
+                msg: '[db] Web App run saved to session report for publish.',
+              },
+            ]);
+          } catch (persistErr) {
+            const pmsg = persistErr instanceof Error ? persistErr.message : String(persistErr);
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Playwright test run',
+                t: formatLogTime(),
+                kind: 'fail',
+                msg: `[db] Failed to save Web App run for publish: ${pmsg}`,
+              },
+            ]);
+          }
+          if (pocRun.returncode !== 0) {
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Playwright test run',
+                t: formatLogTime(),
+                kind: 'fail',
+                msg: `Playwright run exited with code ${pocRun.returncode}.`,
+              },
+            ]);
+          }
+          setPhase('complete');
+          setProgressPct(100);
+          return;
+        }
+
         if (!runSequential) {
-          await streamRunTests({
-            sessionId,
+          const bulkRun = await streamRunTests({
+            ...executeRunPersistOpts,
             apiBaseUrl: unifiedUrl,
             storyIds: storiesGeneratedForRun,
             storyId: resolvedRunStoryId || undefined,
             signal,
             onLog: attachOnLog(totalScenarios),
-            ...dbRunOpts,
           });
+          if (bulkRun.done?.persistence) {
+            const line = formatDbPersistLog(bulkRun.done.persistence);
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: line.kind as LogKind,
+                msg: line.msg,
+              },
+            ]);
+          }
 
           parserRef.current.flush();
           const stDone = parserRef.current.state;
@@ -1200,15 +1098,29 @@ export function ExecuteTestSuiteStep({
 
             parserRef.current = createScenarioParser();
 
-            await streamRunTests({
-              sessionId,
+            const seqRun = await streamRunTests({
+              ...executeRunPersistOpts,
               apiBaseUrl: url,
               storyIds: [sk],
               storyId: sk,
+              issueKey: sk,
+              issueKeys: [sk],
               signal,
               onLog: attachOnLog(capStory),
-              ...dbRunOpts,
             });
+            if (seqRun.done?.persistence) {
+              const line = formatDbPersistLog(seqRun.done.persistence);
+              setLiveFlat((prev) => [
+                ...prev,
+                {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: line.kind as LogKind,
+                msg: line.msg,
+              },
+              ]);
+            }
 
             parserRef.current.flush();
             const stEnd = parserRef.current.state;
@@ -1255,14 +1167,13 @@ export function ExecuteTestSuiteStep({
             setFailedCountDisplay(0);
             setProgressPct(0);
 
-            await streamRunTests({
-              sessionId,
+            const gapRun = await streamRunTests({
+              ...executeRunPersistOpts,
               apiBaseUrl: unifiedUrl,
               storyIds: storiesGeneratedForRun,
               storyId: resolvedRunStoryId || undefined,
               scenarioNames: queuedScenarioTitlesGap,
               signal,
-              ...dbRunOpts,
               onLog: (channel, line) => {
                 parserRef.current.onLine(lineForScenarioParser(line));
                 const pst = parserRef.current.state;
@@ -1308,6 +1219,19 @@ export function ExecuteTestSuiteStep({
             setPassedDetailLabels([...stFu.passedScenarioLabels]);
             setLiveFailedLabels([...stFu.failedScenarioLabels]);
             setRunningScenarioLabel(null);
+            if (gapRun.done?.persistence) {
+              const line = formatDbPersistLog(gapRun.done.persistence);
+              setLiveFlat((prev) => [
+                ...prev,
+                {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: line.kind as LogKind,
+                msg: line.msg,
+              },
+              ]);
+            }
 
             const patchFu = await fetchLatestReport(sessionId);
             if (patchFu) {
@@ -1342,14 +1266,15 @@ export function ExecuteTestSuiteStep({
               setFailedCountDisplay(0);
               setProgressPct(0);
 
-              await streamRunTests({
-                sessionId,
+              const gapSeqRun = await streamRunTests({
+                ...executeRunPersistOpts,
                 apiBaseUrl: gapUrl,
                 storyIds: [sk],
                 storyId: sk,
+                issueKey: sk,
+                issueKeys: [sk],
                 scenarioNames: titlesThis,
                 signal,
-                ...dbRunOpts,
                 onLog: (channel, line) => {
                   parserRef.current.onLine(lineForScenarioParser(line));
                   const pst = parserRef.current.state;
@@ -1401,26 +1326,59 @@ export function ExecuteTestSuiteStep({
                 consolidatedReport = applyBehaveReportScenarioPatch(consolidatedReport, patchFu);
                 hydrateFromBehaveSnapshot(consolidatedReport);
               }
+              if (gapSeqRun.done?.persistence) {
+                const line = formatDbPersistLog(gapSeqRun.done.persistence);
+                setLiveFlat((prev) => [
+                  ...prev,
+                  {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: line.kind as LogKind,
+                msg: line.msg,
+              },
+                ]);
+              }
             }
           }
         }
 
-        const duration = await finalizeExecutionDuration(sessionId);
-        finalElapsedRef.current = duration;
-        setElapsedMs(duration);
-        setProgressPct(100);
-        progressPctRef.current = 100;
-        setPhase('complete');
-        await persistExecutionSnapshotNow(duration);
-        try {
-          await persistWorkflowExecutionToDatabase({
-            sessionId,
-            jiraAccessToken,
-            bulkHierarchy: useOrchestrationStore.getState().bulkHierarchy,
-          });
-        } catch {
-          /* backend auto-persist is primary; this is a best-effort duplicate with runner */
+        if (!signal.aborted && executeRunPersistOpts.sessionId && storiesGeneratedForRun.length > 0) {
+          try {
+            const synced = await persistExecutionResults({
+              sessionId: executeRunPersistOpts.sessionId,
+              storyIds: storiesGeneratedForRun,
+              issueKey: executeRunPersistOpts.issueKey,
+              accessToken: executeRunPersistOpts.accessToken,
+            });
+            const line = formatDbPersistLog(synced);
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: line.kind as LogKind,
+                msg: `[db] Final sync: ${line.msg.replace('[db] ', '')}`,
+              },
+            ]);
+          } catch (persistErr) {
+            const pmsg = persistErr instanceof Error ? persistErr.message : String(persistErr);
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: 'fail',
+                msg: `[db] Final sync failed (run still finished): ${pmsg}`,
+              },
+            ]);
+          }
         }
+
+        setProgressPct(100);
+        setPhase('complete');
       } catch (e) {
         if ((e as { name?: string }).name === 'AbortError') return;
         const msg = e instanceof Error ? e.message : String(e);
@@ -1671,26 +1629,8 @@ export function ExecuteTestSuiteStep({
                         <CollapsibleContent>
                           <div className="border-t border-white/10 px-3 py-2 space-y-1.5 font-mono text-[11px] sm:text-xs leading-relaxed">
                             {group.lines.map((line, i) => (
-                              <div key={`${group.epicKey}-${line.t}-${i}`} className="flex flex-wrap gap-x-2 gap-y-0.5">
-                                <span className="text-zinc-600 shrink-0 tabular-nums">[{line.t}]</span>
-                                {line.kind === 'pass' ? (
-                                  <>
-                                    <span className="text-emerald-400 font-semibold shrink-0">PASS:</span>
-                                    <span className="text-zinc-300">{line.msg}</span>
-                                  </>
-                                ) : line.kind === 'fail' ? (
-                                  <>
-                                    <span className="text-red-400 font-semibold shrink-0">FAIL:</span>
-                                    <span className="text-zinc-300">{line.msg}</span>
-                                  </>
-                                ) : line.kind === 'run' ? (
-                                  <>
-                                    <span className="text-zinc-500 shrink-0">Running:</span>
-                                    <span className="text-zinc-200">{line.msg}</span>
-                                  </>
-                                ) : (
-                                  <span className="text-zinc-500">{line.msg}</span>
-                                )}
+                              <div key={`${group.epicKey}-${line.t}-${i}`}>
+                                <LiveLogLineView line={line} />
                               </div>
                             ))}
                           </div>
@@ -1720,7 +1660,7 @@ export function ExecuteTestSuiteStep({
             <ExpandableStatusCard
               label="Queued scenarios"
               value={queuedCount}
-              defaultOpen={false}
+              defaultOpen={isRunning}
               className="bg-zinc-800/80 text-zinc-100 dark:bg-zinc-900/90"
             >
               {queuedScenarioLabels.map((s, i) => (
@@ -1740,7 +1680,7 @@ export function ExecuteTestSuiteStep({
             <ExpandableStatusCard
               label="Running"
               value={runningCount}
-              defaultOpen={false}
+              defaultOpen={isRunning}
               className="bg-blue-950/70 text-blue-200 border-blue-800/30"
             >
               {runningCount > 0 && runningScenarioLabel ? (
@@ -1762,7 +1702,7 @@ export function ExecuteTestSuiteStep({
             <ExpandableStatusCard
               label="Passed scenarios"
               value={passedCountDisplay}
-              defaultOpen={false}
+              defaultOpen={isRunning || passedCountDisplay > 0}
               className="bg-emerald-950/55 text-emerald-300 border-emerald-800/25"
             >
               {passedDetailLabels.map((s, i) => (
@@ -1782,7 +1722,7 @@ export function ExecuteTestSuiteStep({
             <ExpandableStatusCard
               label="Failed scenarios"
               value={failedCountDisplay}
-              defaultOpen={executionComplete}
+              defaultOpen={isRunning || executionComplete}
               className="bg-red-950/55 text-red-300 border-red-900/30"
             >
               {failedRows.map((f) => {
@@ -1876,7 +1816,7 @@ export function ExecuteTestSuiteStep({
 
       {publishPhase !== 'success' && (
         <div className="flex flex-col gap-3 sm:justify-start">
-          <div className="flex flex-wrap items-center justify-center gap-3 sm:justify-start">
+          <div className="flex justify-center sm:justify-start">
             <Button
               type="button"
               className={cn('gap-2 h-11 px-8 rounded-xl font-semibold shadow-sm', ACCENT_BTN)}
@@ -1911,27 +1851,6 @@ export function ExecuteTestSuiteStep({
                   Publish bugs to Jira
                 </>
               )}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className={cn(
-                'gap-2 h-11 rounded-xl border-border/80 bg-transparent px-6 font-semibold',
-                'text-foreground hover:bg-muted/40 dark:border-border dark:hover:bg-white/[0.06]'
-              )}
-              disabled={!jiraExternalLink}
-              title={
-                jiraExternalLink
-                  ? jiraExternalLink.title
-                  : 'Jira site or project is unknown — pick a Jira project in Execution Setup, choose an epic, complete a run with a story key, or set VITE_JIRA_SITE_URL'
-              }
-              onClick={() => {
-                if (!jiraExternalLink) return;
-                window.open(jiraExternalLink.href, '_blank', 'noopener,noreferrer');
-              }}
-            >
-              <ExternalLink className="h-4 w-4 shrink-0" aria-hidden />
-              {jiraExternalLink?.label ?? 'Open in Jira'}
             </Button>
           </div>
           {publishError ? (

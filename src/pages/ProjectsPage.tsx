@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, Fragment } from 'react';
 import { ChevronDown, ChevronRight, Download, ExternalLink, Loader2, Plus } from 'lucide-react';
-import type { WorkflowSessionRow } from '@/api/workflowSessions';
+import type { Project } from '@shared/schema';
 import { fetchJiraProjects, fetchJiraProjectIssueCounts, type JiraProjectRow } from '@/api/jiraBrowse';
 import {
   fetchProjectDashboardMetrics,
@@ -12,8 +12,6 @@ import {
   type StoryRunnerExecutionRow,
   type ExecutionReportPayload,
 } from '@/api/dashboard';
-import { fetchWorkflowSessions } from '@/api/workflowSessions';
-import type { Project } from '@shared/schema';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { WelcomeHeaderBar } from '@/components/WelcomeHeaderBar';
 import { Badge } from '@/components/ui/badge';
@@ -22,8 +20,6 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
-import { getProjectRegistryEntry } from '@/lib/projectRegistry';
-import { useLocation } from 'wouter';
 
 const DASH = '—';
 
@@ -308,11 +304,9 @@ function statusToBadgeVariant(status: string): 'success' | 'secondary' | 'outlin
 interface ProjectsPageProps {
   onStartNew: () => void;
   onOpenProject: (project: Project) => void;
-  onResumeWorkflowSession: (session: WorkflowSessionRow) => void;
 }
 
-export default function ProjectsPage({ onStartNew, onOpenProject, onResumeWorkflowSession }: ProjectsPageProps) {
-  const [location, navigate] = useLocation();
+export default function ProjectsPage({ onStartNew, onOpenProject }: ProjectsPageProps) {
   const [rows, setRows] = useState<ProjectTableRow[]>([]);
   const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -323,9 +317,6 @@ export default function ProjectsPage({ onStartNew, onOpenProject, onResumeWorkfl
   const [runnerLoadError, setRunnerLoadError] = useState('');
   const [storyExecLoadError, setStoryExecLoadError] = useState('');
   const [expandedRunnerKeys, setExpandedRunnerKeys] = useState<Set<string>>(() => new Set());
-  const [workflowSessions, setWorkflowSessions] = useState<WorkflowSessionRow[]>([]);
-  const [workflowLoading, setWorkflowLoading] = useState(false);
-  const [workflowLoadError, setWorkflowLoadError] = useState('');
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -413,12 +404,9 @@ export default function ProjectsPage({ onStartNew, onOpenProject, onResumeWorkfl
     if (selectedProjectKeys.length === 0) {
       setRunnerMetrics([]);
       setStoryExecRows([]);
-      setWorkflowSessions([]);
       setRunnerLoadError('');
       setStoryExecLoadError('');
-      setWorkflowLoadError('');
       setRunnerLoading(false);
-      setWorkflowLoading(false);
       setExpandedRunnerKeys(new Set());
       return;
     }
@@ -426,19 +414,15 @@ export default function ProjectsPage({ onStartNew, onOpenProject, onResumeWorkfl
     setRunnerLoading(true);
     setRunnerLoadError('');
     setStoryExecLoadError('');
-    setWorkflowLoading(true);
-    setWorkflowLoadError('');
     setRunnerMetrics([]);
     setStoryExecRows([]);
-    setWorkflowSessions([]);
     void (async () => {
       const settled = await Promise.allSettled([
         fetchProjectRunnerDashboardMetrics(selectedProjectKeys),
         fetchStoryRunnerExecutions(selectedProjectKeys),
-        fetchWorkflowSessions(selectedProjectKeys),
       ]);
       if (cancelled) return;
-      const [rMetrics, rStory, rSessions] = settled;
+      const [rMetrics, rStory] = settled;
       if (rMetrics.status === 'fulfilled') {
         setRunnerMetrics(rMetrics.value);
       } else {
@@ -455,21 +439,12 @@ export default function ProjectsPage({ onStartNew, onOpenProject, onResumeWorkfl
           rStory.reason instanceof Error ? rStory.reason.message : 'Failed to load story-level executions'
         );
       }
-      if (rSessions.status === 'fulfilled') {
-        setWorkflowSessions(rSessions.value);
-      } else {
-        setWorkflowSessions([]);
-        setWorkflowLoadError(
-          rSessions.reason instanceof Error ? rSessions.reason.message : 'Failed to load workflow sessions'
-        );
-      }
       setRunnerLoading(false);
-      setWorkflowLoading(false);
     })();
     return () => {
       cancelled = true;
     };
-  }, [selectedProjectsQueryKey, location]);
+  }, [selectedProjectsQueryKey]);
 
   const allIds = useMemo(() => rows.map((r) => r.id), [rows]);
   const allSelected = rows.length > 0 && allIds.every((id) => selectedIds.has(id));
@@ -511,10 +486,9 @@ export default function ProjectsPage({ onStartNew, onOpenProject, onResumeWorkfl
         ) : null}
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 space-y-1">
-            <h2 className="text-2xl font-bold tracking-tight text-foreground">Execution Insights</h2>
+            <h2 className="text-2xl font-bold tracking-tight text-foreground">Projects</h2>
             <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
-              Browse Jira projects and past QA workflow sessions. Select a project to see runs for that scope, then use
-              Resume to continue where you left off. Start a new run from Test Studio in the sidebar.
+              Jira projects available to your account. Open a project to run the QA workflow with that Jira context.
             </p>
           </div>
           <Button
@@ -644,91 +618,11 @@ export default function ProjectsPage({ onStartNew, onOpenProject, onResumeWorkfl
         {selectedProjectKeys.length > 0 ? (
           <div className="space-y-8">
             <div className="space-y-1 border-t border-border/60 pt-6 dark:border-border">
-              <h3 className="text-lg font-semibold tracking-tight text-foreground">Workflow sessions</h3>
+              <h3 className="text-lg font-semibold tracking-tight text-foreground">User-level activity</h3>
               <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
-                One row per QA workflow run for the selected project(s). Resume opens the session at the step where it
-                was last saved.
-              </p>
-            </div>
-            {workflowLoadError ? <p className="text-sm text-destructive">{workflowLoadError}</p> : null}
-            {workflowLoading ? (
-              <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                Loading workflow sessions…
-              </div>
-            ) : null}
-            <Card className={cn('overflow-hidden border-border/60 shadow-sm dark:border-border')}>
-              <CardContent className="p-0">
-                <div className="w-full overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow className="border-border/50 bg-muted/30 hover:bg-transparent dark:border-border dark:bg-white/[0.04]">
-                        <TableHead>Session name</TableHead>
-                        <TableHead>Created</TableHead>
-                        <TableHead>Created by</TableHead>
-                        <TableHead>Stopped at step</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead className="text-right tabular-nums">Stories</TableHead>
-                        <TableHead>Last updated</TableHead>
-                        <TableHead className="text-right pr-4">Action</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {!workflowLoading && workflowSessions.length === 0 ? (
-                        <TableRow>
-                          <TableCell colSpan={8} className="py-10 text-center text-sm text-muted-foreground">
-                            No workflow sessions for the selected project(s) yet. Start a run from Test Studio or open a
-                            project above.
-                          </TableCell>
-                        </TableRow>
-                      ) : null}
-                      {workflowSessions.map((s) => (
-                        <TableRow key={s.session_id} className="dark:border-border">
-                          <TableCell className="max-w-[260px]">
-                            <div className="truncate font-medium text-foreground">{s.session_display_name}</div>
-                            <div className="truncate font-mono text-xs text-muted-foreground">{s.session_id}</div>
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap tabular-nums text-muted-foreground">
-                            {s.created_at ? formatLastExecution(s.created_at) : DASH}
-                          </TableCell>
-                          <TableCell className="text-muted-foreground">
-                            {s.created_by_display_name ||
-                              getProjectRegistryEntry(s.session_id)?.qaLead ||
-                              DASH}
-                          </TableCell>
-                          <TableCell className="text-foreground">{s.workflow_step_label || DASH}</TableCell>
-                          <TableCell>
-                            <Badge variant="secondary">{s.status || 'IN_PROGRESS'}</Badge>
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums text-muted-foreground">
-                            {s.stories_total > 0 ? `${s.stories_done}/${s.stories_total}` : DASH}
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap tabular-nums text-muted-foreground">
-                            {s.last_modified_at ? formatLastExecution(s.last_modified_at) : DASH}
-                          </TableCell>
-                          <TableCell className="text-right pr-4">
-                            <Button
-                              type="button"
-                              size="sm"
-                              className={cn('h-8 font-semibold', NEW_PROJECT_BTN)}
-                              onClick={() => onResumeWorkflowSession(s)}
-                            >
-                              Resume
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              </CardContent>
-            </Card>
-
-            <div className="space-y-1 border-t border-border/60 pt-6 dark:border-border">
-              <h3 className="text-lg font-semibold tracking-tight text-foreground">Execution history (by runner)</h3>
-              <p className="max-w-2xl text-xs leading-relaxed text-muted-foreground">
-                Secondary drill-down: individual Behave runs per user and story. Prefer workflow sessions above for
-                resume; expand here only when you need raw execution logs.
+                Runs and tests attributed to the Jira profile used during DB upload. Click a user row to expand per-story
+                runs and each execution; per-run downloads include stdout/stderr from the database. Open bug counts stay
+                on the project table above; per-runner bugs are not shown here.
               </p>
             </div>
             {runnerLoadError || storyExecLoadError ? (
@@ -739,7 +633,7 @@ export default function ProjectsPage({ onStartNew, onOpenProject, onResumeWorkfl
             {runnerLoading ? (
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                Loading execution history…
+                Loading user-level metrics…
               </div>
             ) : null}
             {selectedProjectKeys.map((pk) => {
@@ -758,18 +652,17 @@ export default function ProjectsPage({ onStartNew, onOpenProject, onResumeWorkfl
                           <TableRow className="border-border/50 bg-muted/30 hover:bg-transparent dark:border-border dark:bg-white/[0.04]">
                             <TableHead>User</TableHead>
                             <TableHead className="text-right tabular-nums">User stories run</TableHead>
-                            <TableHead className="text-right tabular-nums">Times run</TableHead>
                             <TableHead className="text-right tabular-nums">Tests generated</TableHead>
                             <TableHead className="text-right tabular-nums">Pass rate</TableHead>
                             <TableHead>Last ran at</TableHead>
-                            <TableHead className="text-center">Execution report</TableHead>
+                            <TableHead className="text-center">Execution reports</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
                           {!runnerLoading && blockRows.length === 0 ? (
                             <TableRow>
                               <TableCell
-                                colSpan={7}
+                                colSpan={6}
                                 className="py-10 text-center text-sm text-muted-foreground"
                               >
                                 No uploaded QA runs for this project yet (or runner was not recorded on older
@@ -827,34 +720,11 @@ export default function ProjectsPage({ onStartNew, onOpenProject, onResumeWorkfl
                                       ) : (
                                         <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
                                       )}
-                                      <span className="truncate">
-                                        {m.runner_display_name && m.runner_display_name !== 'Unknown' ? (
-                                          <button
-                                            type="button"
-                                            className="truncate text-left font-medium text-[#d4a574] hover:underline dark:text-[#e8c088]"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              const qs = new URLSearchParams();
-                                              if (m.runner_account_id) qs.set('runner_account_id', m.runner_account_id);
-                                              if (m.latest_execution_uid) {
-                                                qs.set('execution_uid', m.latest_execution_uid);
-                                              }
-                                              navigate(qs.toString() ? `/?${qs.toString()}` : '/');
-                                            }}
-                                          >
-                                            {m.runner_display_name}
-                                          </button>
-                                        ) : (
-                                          m.runner_display_name
-                                        )}
-                                      </span>
+                                      <span className="truncate">{m.runner_display_name}</span>
                                     </span>
                                   </TableCell>
                                   <TableCell className="text-right tabular-nums text-muted-foreground">
                                     {m.stories_run}
-                                  </TableCell>
-                                  <TableCell className="text-right tabular-nums text-muted-foreground">
-                                    {m.executions_run || DASH}
                                   </TableCell>
                                   <TableCell className="text-right tabular-nums text-foreground">
                                     {m.tests_generated || DASH}
@@ -899,7 +769,7 @@ export default function ProjectsPage({ onStartNew, onOpenProject, onResumeWorkfl
                                   <TableRow className="dark:border-border">
                                     <TableCell
                                       id={detailsId}
-                                      colSpan={7}
+                                      colSpan={6}
                                       className="border-t-0 bg-muted/20 p-3 dark:bg-white/[0.03]"
                                     >
                                       {storyGroups.length === 0 ? (

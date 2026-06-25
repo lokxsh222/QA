@@ -34,8 +34,8 @@ interface MainSidebarProps {
 
 const NAV_ITEMS: { id: NavRoute; label: string; icon: LucideIcon }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'projects', label: 'Execution Insights', icon: FolderKanban },
-  { id: 'execute-workflow', label: 'Test Studio', icon: Play },
+  { id: 'projects', label: 'Projects', icon: FolderKanban },
+  { id: 'execute-workflow', label: 'Execute Workflow', icon: Play },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 

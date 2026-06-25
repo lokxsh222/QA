@@ -48,8 +48,7 @@ function applySummaryLineOverrides(trimmed: string, state: ScenarioStreamState) 
   };
   bump(/(\d+)\s+scenario[s]?\s+passed/i, 'completedPass');
   bump(/(\d+)\s+scenario[s]?\s+failed/i, 'completedFail');
-  bump(/(\d+)\s+feature[s]?\s+passed/i, 'completedPass');
-  bump(/(\d+)\s+feature[s]?\s+failed/i, 'completedFail');
+  // Feature pass/fail lines are not scenario counts — ignore for Status Overview totals.
 }
 
 /** Total scenarios implied by a Behave-style summary fragment (passed + failed). */
@@ -114,6 +113,8 @@ export function createScenarioParser() {
     const summaryTotal = parseSummaryScenarioTotal(trimmed);
     if (summaryTotal > 0) {
       state.summaryScenarioCap = Math.max(state.summaryScenarioCap, summaryTotal);
+      // Close the open scenario before summary totals — otherwise flush() double-counts the last one.
+      closeCurrentScenario();
     }
 
     const featureMatch = trimmed.match(/\bFeature\s*:\s*(.+)$/i);
@@ -156,6 +157,8 @@ export function createScenarioParser() {
       /\bassert\s+False\b/i.test(trimmed)
     ) {
       state.scenarioFailed = true;
+      closeCurrentScenario();
+      return;
     }
     applySummaryLineOverrides(trimmed, state);
   };

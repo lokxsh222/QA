@@ -1,5 +1,7 @@
 /** Behave JSON helpers — ported from QA-Agent-Frontend/src/utils/behaveReport.js */
 
+import { buildScenarioLabel } from '@/lib/behaveStreamScenarioParser';
+
 export function getBehaveFeatureList(reportData: unknown): unknown[] {
   if (reportData == null) return [];
   if (Array.isArray(reportData)) return reportData;
@@ -341,4 +343,66 @@ export function applyBehaveReportScenarioPatch(baseReport: unknown, patchReport:
   }
 
   return baseClone;
+}
+
+/** Build Behave json.pretty-shaped features from a Web App (Playwright) stream parser snapshot. */
+export function buildBehaveReportFromWebAppRun(opts: {
+  sessionId: string;
+  storyId: string;
+  bulkHierarchy: unknown[];
+  passedScenarioLabels: string[];
+  failedScenarioLabels: string[];
+}): unknown[] {
+  const sid = String(opts.sessionId || '').trim();
+  const storyId = String(opts.storyId || '').trim();
+  if (!sid || !storyId) return [];
+
+  const passedSet = new Set(opts.passedScenarioLabels);
+  const failedSet = new Set(opts.failedScenarioLabels);
+  const featuresByFile = new Map<
+    string,
+    { name: string; location: string; elements: { type: string; name: string; status: string; steps: unknown[] }[] }
+  >();
+
+  for (const epic of opts.bulkHierarchy || []) {
+    const e = epic as {
+      stories?: {
+        storyId?: string;
+        features?: { fileName?: string; parsedFeatures?: { name?: string; scenarios?: { name?: string }[] }[] }[];
+      }[];
+    };
+    for (const story of e.stories || []) {
+      if (String(story.storyId || '').trim() !== storyId) continue;
+      for (const mf of story.features || []) {
+        const fileName = String(mf.fileName || 'generated.feature').trim() || 'generated.feature';
+        const location = `features/${sid}/${storyId}/${fileName}`;
+        for (const fe of mf.parsedFeatures || []) {
+          const featureName = String(fe.name || '').trim() || 'Feature';
+          let bucket = featuresByFile.get(fileName);
+          if (!bucket) {
+            bucket = { name: featureName, location, elements: [] };
+            featuresByFile.set(fileName, bucket);
+          } else if (featureName && bucket.name === 'Feature') {
+            bucket.name = featureName;
+          }
+          for (const sc of fe.scenarios || []) {
+            const scenarioName = String(sc.name || '').trim();
+            if (!scenarioName) continue;
+            const label = buildScenarioLabel(featureName, scenarioName);
+            let status = 'passed';
+            if (failedSet.has(label)) status = 'failed';
+            else if (!passedSet.has(label) && failedSet.size + passedSet.size > 0) status = 'skipped';
+            bucket.elements.push({
+              type: 'scenario',
+              name: scenarioName,
+              status,
+              steps: [{ name: 'Web App Playwright run', result: { status, duration: 0 } }],
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return [...featuresByFile.values()];
 }

@@ -52,5 +52,3 @@ env/
 Thumbs.db
 *.swp
 *~
-
-Jenkinsfile

@@ -1,11 +1,18 @@
 import { apiUrl, jsonRequest } from '@/apiBase';
 
+export interface GovernanceFeatureFilePayload {
+  path: string;
+  content: string;
+}
+
 export interface GovernanceCoverageRequestBody {
   session_id: string;
   story_id: string;
   user_text?: string;
   intent_plan?: unknown[];
   openapi?: Record<string, unknown>;
+  /** In-memory Gherkin when Web App generation has not been persisted to the BFF workspace yet. */
+  files?: GovernanceFeatureFilePayload[];
 }
 
 export interface GovernanceCoverageResponse {

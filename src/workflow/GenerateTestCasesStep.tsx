@@ -429,6 +429,7 @@ export function GenerateTestCasesStep({
 
   const pendingRevealGenerateTestTree = useWizardStore((s) => s.pendingRevealGenerateTestTree);
   const setPendingRevealGenerateTestTree = useWizardStore((s) => s.setPendingRevealGenerateTestTree);
+  const applicationType = useWizardStore((s) => s.executionSetup.applicationType);
 
   const displayEpics = useMemo(
     () =>
@@ -637,6 +638,7 @@ export function GenerateTestCasesStep({
         stories,
         storyTestUrls: mergedUrls,
         apiBaseUrl: '',
+        applicationType,
         signal,
       });
       setBulkHierarchy(hierarchy);
@@ -660,6 +662,7 @@ export function GenerateTestCasesStep({
     selectedStoryKeys,
     sessionId,
     storySutDraftByKey,
+    applicationType,
     setBulkHierarchy,
     setPrimaryJiraIssueKey,
     setStats,

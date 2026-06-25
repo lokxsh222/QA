@@ -1,5 +1,15 @@
 import { apiUrl } from '@/apiBase';
 
+/** Metrics API: use same-origin proxy in dev, or explicit BFF origin when configured. */
+function dashboardMetricsUrl(query: string): string {
+  const path = `/api/qa/dashboard/metrics${query ? `?${query}` : ''}`;
+  const origin = import.meta.env.VITE_BFF_ORIGIN || import.meta.env.VITE_API_BASE;
+  if (origin && String(origin).trim()) {
+    return `${String(origin).trim().replace(/\/$/, '')}${path}`;
+  }
+  return apiUrl(path);
+}
+
 export interface DashboardExecutionRow {
   execution_uid: string;
   jira_test_execution_key?: string | null;
@@ -25,40 +35,9 @@ export interface DashboardSummary {
   test_case_method_data?: { method?: string; count?: number }[];
 }
 
-export interface DashboardFilterParams {
-  rangeStartIso?: string;
-  runnerAccountId?: string;
-  executionUid?: string;
-  project?: string;
-  domains?: string[];
-  platforms?: string[];
-}
-
-function buildDashboardQuery(params: DashboardFilterParams = {}): string {
-  const sp = new URLSearchParams();
-  if (params.rangeStartIso) sp.set('range_start', params.rangeStartIso);
-  const ra = (params.runnerAccountId || '').trim();
-  if (ra) sp.set('runner_account_id', ra);
-  const uid = (params.executionUid || '').trim();
-  if (uid) sp.set('execution_uid', uid);
-  const project = (params.project || '').trim();
-  if (project && project.toLowerCase() !== 'all') sp.set('project', project);
-  for (const d of params.domains || []) {
-    const v = d.trim();
-    if (v) sp.append('domains', v);
-  }
-  for (const p of params.platforms || []) {
-    const v = p.trim();
-    if (v) sp.append('platforms', v);
-  }
-  const qs = sp.toString();
-  return qs ? `?${qs}` : '';
-}
-
-export async function fetchDashboardExecutions(
-  params: DashboardFilterParams = {}
-): Promise<DashboardExecutionRow[]> {
-  const resp = await fetch(apiUrl(`/api/qa/dashboard/executions${buildDashboardQuery(params)}`));
+export async function fetchDashboardExecutions(rangeStartIso?: string): Promise<DashboardExecutionRow[]> {
+  const qs = rangeStartIso ? `?range_start=${encodeURIComponent(rangeStartIso)}` : '';
+  const resp = await fetch(apiUrl(`/api/qa/dashboard/executions${qs}`));
   const data = await resp.json();
   if (!resp.ok) {
     throw new Error((data as { detail?: string })?.detail || 'Failed to load test executions');
@@ -209,37 +188,68 @@ export function timePresetToRangeStart(preset: '7d' | '30d' | '90d' | 'all'): st
   return new Date(Date.now() - days * 864e5).toISOString();
 }
 
-export interface DashboardAggregateMetrics {
-  projects_executed: number;
-  total_stories: number;
-  generated_tests: number;
-  executions_run: number;
-  total_test_cases: number;
-  passed_tests: number;
-  failed_tests: number;
-  tests_executed?: number;
-  pass_rate_pct: number | null;
-  test_case_quality_pct?: number | null;
-  requirement_readiness_pct?: number | null;
-  qa_confidence_pct?: number | null;
-  available_projects?: string[];
-  scoped?: boolean;
+export interface DashboardMetricsHints {
+  avgTestCaseQuality?: string;
+  requirementReadiness?: string;
+  projectsExecuted?: string;
+  totalCasesExecuted?: string;
+  totalStories?: string;
+  generatedTests?: string;
+  testsExecuted?: string;
+  passRate?: string;
+  bugsFound?: string;
+  qaConfidence?: string;
 }
 
-export async function fetchDashboardAggregateMetrics(
-  params: DashboardFilterParams = {}
-): Promise<DashboardAggregateMetrics> {
-  const resp = await fetch(apiUrl(`/api/qa/dashboard/metrics${buildDashboardQuery(params)}`));
+export interface DashboardMetrics {
+  avgTestCaseQuality: number;
+  requirementReadiness: number;
+  projectsExecuted: number;
+  totalCasesExecuted: number;
+  totalStories: number;
+  generatedTests: number;
+  testsExecuted: number;
+  passRate: number;
+  bugsFound: number;
+  qaConfidence: number;
+  hints: DashboardMetricsHints;
+  bugSeverity: { critical: number; high: number; medium: number; low: number };
+  chart_data: {
+    day?: string;
+    name?: string;
+    passed?: number;
+    failed?: number;
+    blocked?: number;
+    notExecuted?: number;
+    pending?: number;
+  }[];
+  test_case_status_data: { status?: string; value?: number }[];
+}
+
+export interface FetchDashboardMetricsOptions {
+  rangeStartIso?: string;
+  project?: string;
+  domains?: string[];
+  platforms?: string[];
+}
+
+/** Aggregated KPI + charts from Postgres (`GET /api/qa/dashboard/metrics`). */
+export async function fetchDashboardMetrics(
+  opts: FetchDashboardMetricsOptions = {}
+): Promise<DashboardMetrics> {
+  const params = new URLSearchParams();
+  if (opts.rangeStartIso) params.set('range_start', opts.rangeStartIso);
+  const project = (opts.project || '').trim();
+  if (project && project.toLowerCase() !== 'all') {
+    params.set('project', project);
+  }
+  if (opts.domains?.length) params.set('domains', opts.domains.join(','));
+  if (opts.platforms?.length) params.set('platforms', opts.platforms.join(','));
+  const qs = params.toString();
+  const resp = await fetch(dashboardMetricsUrl(qs));
   const data = await resp.json();
   if (!resp.ok) {
     throw new Error((data as { detail?: string })?.detail || 'Failed to load dashboard metrics');
   }
-  return data as DashboardAggregateMetrics;
-}
-
-/** Alias kept for older call sites. */
-export async function fetchDashboardMetrics(
-  params: DashboardFilterParams = {}
-): Promise<DashboardAggregateMetrics> {
-  return fetchDashboardAggregateMetrics(params);
+  return data as DashboardMetrics;
 }

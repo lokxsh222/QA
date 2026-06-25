@@ -51,7 +51,6 @@ async function jiraFetch(path: string, accessToken: string | null, init: Request
 export async function fetchJiraProjects(accessToken: string | null): Promise<{
   projects: JiraProjectRow[];
   jiraConfigured: boolean;
-  jiraSiteUrl: string | null;
 }> {
   const resp = await jiraFetch('/api/jira/projects', accessToken);
   const data = await resp.json().catch(() => ({}));
@@ -61,13 +60,9 @@ export async function fetchJiraProjects(accessToken: string | null): Promise<{
   const projects = Array.isArray((data as { projects?: unknown }).projects)
     ? ((data as { projects: JiraProjectRow[] }).projects as JiraProjectRow[])
     : [];
-  const rawSite = (data as { jira_site_url?: unknown }).jira_site_url;
-  const jiraSiteUrl =
-    typeof rawSite === 'string' && rawSite.trim() ? rawSite.trim().replace(/\/$/, '') : null;
   return {
     projects,
     jiraConfigured: Boolean((data as { jira_configured?: boolean }).jira_configured),
-    jiraSiteUrl,
   };
 }
 
@@ -117,25 +112,10 @@ export interface JiraActiveSprintRow {
   board_id: number;
 }
 
-/** Prefer API `primary_board_id`, else first sprint row `board_id` (team-managed board URLs). */
-export function pickJiraPrimaryBoardId(
-  primaryBoardId: number | null,
-  sprints: JiraActiveSprintRow[]
-): number | null {
-  if (typeof primaryBoardId === 'number' && Number.isFinite(primaryBoardId) && primaryBoardId > 0) {
-    return Math.floor(primaryBoardId);
-  }
-  for (const s of sprints) {
-    const b = Number(s.board_id);
-    if (Number.isFinite(b) && b > 0) return Math.floor(b);
-  }
-  return null;
-}
-
 export async function fetchJiraActiveSprints(
   projectKey: string,
   accessToken: string | null
-): Promise<{ sprints: JiraActiveSprintRow[]; jiraConfigured: boolean; primaryBoardId: number | null }> {
+): Promise<{ sprints: JiraActiveSprintRow[]; jiraConfigured: boolean }> {
   const resp = await jiraFetch(
     `/api/jira/projects/${encodeURIComponent(projectKey)}/sprints/active`,
     accessToken
@@ -151,18 +131,9 @@ export async function fetchJiraActiveSprints(
     state: s.state ?? null,
     board_id: Number(s.board_id),
   }));
-  const rawBoard = (data as { primary_board_id?: unknown }).primary_board_id;
-  let primaryBoardId: number | null =
-    typeof rawBoard === 'number' && Number.isFinite(rawBoard) && rawBoard > 0
-      ? rawBoard
-      : typeof rawBoard === 'string' && /^\d+$/.test(rawBoard.trim())
-        ? Number(rawBoard.trim())
-        : null;
-  primaryBoardId = pickJiraPrimaryBoardId(primaryBoardId, sprints);
   return {
     sprints,
     jiraConfigured: Boolean((data as { jira_configured?: boolean }).jira_configured),
-    primaryBoardId,
   };
 }
 
