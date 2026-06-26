@@ -10,8 +10,8 @@ const backendTarget =
   `http://127.0.0.1:${process.env.BACKEND_PORT || '8080'}`;
 
 export default defineConfig({
-  // QA stack health checks and docs use http://127.0.0.1:<PORT>/frontend/
-  base: '/frontend/',
+  // Local dev: /frontend/ (start_qa-stack-mac.sh). AKS Docker build sets VITE_APP_BASE=/qa-agent-frontend/frontend/
+  base: process.env.VITE_APP_BASE || '/frontend/',
   plugins: [react()],
   resolve: {
     alias: {
