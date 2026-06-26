@@ -29,6 +29,7 @@ import { cn } from '@/lib/utils';
 import { formatScenarioFragmentDisplay, loosenGluedGherkinDisplay, parseScenarioFragment } from '@/lib/gherkin';
 import {
   getMappedParsedFeaturesForFile,
+  parsedFeaturesForMappedFile,
   patchStoryFeatureFileInHierarchy,
   serializedContentAfterScenarioReplace,
   type ScenarioFileRef,
@@ -162,6 +163,7 @@ function bulkHierarchyToEpicGenNodes(hierarchy: unknown[]): EpicGenNode[] {
         message?: string;
         features?: {
           fileName?: string;
+          content?: string;
           parsedFeatures?: {
             name: string;
             scenarios: { name: string; tags?: string[]; steps: { text: string }[] }[];
@@ -173,7 +175,7 @@ function bulkHierarchyToEpicGenNodes(hierarchy: unknown[]): EpicGenNode[] {
       let tcount = 0;
       for (const mf of story.features || []) {
         const fileName = String((mf as { fileName?: string }).fileName || 'feature.feature').trim();
-        const pfs = (mf.parsedFeatures || []) as import('@/lib/gherkin').GherkinFeature[];
+        const pfs = parsedFeaturesForMappedFile(mf as { content?: string; parsedFeatures?: import('@/lib/gherkin').GherkinFeature[] });
         for (let featureIndex = 0; featureIndex < pfs.length; featureIndex++) {
           const pf = pfs[featureIndex];
           const scenarios = pf.scenarios || [];
@@ -646,12 +648,17 @@ export function GenerateTestCasesStep({
       if (stories[0]?.key) {
         setPrimaryJiraIssueKey(stories[0].key);
       }
+      const genStatus = useOrchestrationStore.getState().generateStatus;
       const nodes = mergeJiraUserStoryIntoEpicNodes(bulkHierarchyToEpicGenNodes(hierarchy), jiraStories);
       if (nodes.length > 0) {
         setOpenEpics(new Set(nodes.map((n) => n.uid)));
         setOpenStories(new Set(nodes.flatMap((n) => n.stories.map((s) => s.uid))));
       }
-      setInSetup(false);
+      if (genStatus?.type !== 'error' && Number(stats.scenarios) > 0) {
+        setInSetup(false);
+      } else if (genStatus?.type === 'error' && genStatus.message) {
+        setSetupError(genStatus.message);
+      }
     } catch (e: unknown) {
       if ((e as { name?: string }).name === 'AbortError') return;
       const msg = e instanceof Error ? e.message : String(e);

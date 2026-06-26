@@ -70,6 +70,20 @@ export function buildGenerationItemForStoryKey(
   };
 }
 
+/** Prefer stored parse; fall back to parsing raw Gherkin `content` (e.g. after reload). */
+export function parsedFeaturesForMappedFile(mf: {
+  content?: string;
+  parsedFeatures?: GherkinFeature[];
+}): GherkinFeature[] {
+  const parsed = mf.parsedFeatures;
+  if (Array.isArray(parsed) && parsed.some((f) => (f.scenarios?.length || 0) > 0)) {
+    return parsed;
+  }
+  const content = typeof mf.content === 'string' ? mf.content : '';
+  if (!content.trim()) return [];
+  return parseGherkin(content);
+}
+
 export function mapOutputFilesToRunResult(
   item: GenerationItem,
   files: { path?: string; content?: string }[],
@@ -92,7 +106,10 @@ export function mapOutputFilesToRunResult(
   for (const fileEntry of list) {
     const content = fileEntry?.content || '';
     const fileName = (fileEntry?.path && fileEntry.path.split('/').pop()) || 'feature.feature';
-    const parsed = parseGherkin(content);
+    let parsed = parseGherkin(content);
+    if (parsed.length === 0 && content.trim()) {
+      parsed = parseGherkin(content.replace(/^\uFEFF/, ''));
+    }
     parsed.forEach((fe) => {
       const featureWithFile = { ...fe, fileName };
       flatStory.push(featureWithFile);

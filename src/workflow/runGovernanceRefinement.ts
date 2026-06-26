@@ -119,6 +119,11 @@ export async function runGovernanceRefinement(opts: {
             }
           }
           const mapped = mapOutputFilesToRunResult(item, files, {});
+          if (mapped.scCount === 0) {
+            throw new Error(
+              'Frontend POC returned no scenarios after refinement. Check FRONTEND_POC_URL and Azure OpenAI on the BFF.'
+            );
+          }
           hierarchy = mergeStoryResultIntoBulkHierarchy(hierarchy, item, mapped.mappedStory);
         } else {
           const prior = intentPlansByStory[String(item.jira_story_id)];
@@ -150,6 +155,9 @@ export async function runGovernanceRefinement(opts: {
           const coverageAnalysis =
             (orch as { output?: { coverage_analysis?: unknown } }).output?.coverage_analysis ?? null;
           const mapped = mapOutputFilesToRunResult(item, files, { qaReuseSummary, coverageAnalysis });
+          if (mapped.scCount === 0) {
+            throw new Error('Refinement returned no scenarios. Confirm the story has a prior intent plan and the API base URL is valid.');
+          }
           hierarchy = mergeStoryResultIntoBulkHierarchy(hierarchy, item, mapped.mappedStory);
           const ip = orch?.output?.intent_plan;
           if (Array.isArray(ip) && ip.length > 0) {

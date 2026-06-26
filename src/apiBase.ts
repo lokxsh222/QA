@@ -24,11 +24,16 @@ const PROXY_BFF = String(import.meta.env.VITE_PROXY_TARGET || '')
   .trim()
   .replace(/\/$/, '');
 
+function resolvedApiBase(): string {
+  return API_BASE || BFF_ORIGIN;
+}
+
 export function apiUrl(path: string): string {
+  const base = resolvedApiBase();
   if (!path.startsWith('/')) {
-    return API_BASE ? `${API_BASE}/${path}` : path;
+    return base ? `${base}/${path}` : path;
   }
-  return API_BASE ? `${API_BASE}${path}` : path;
+  return base ? `${base}${path}` : path;
 }
 
 export function bffAbsoluteUrl(path: string): string {
@@ -51,7 +56,19 @@ export function newId(): string {
 
 export async function jsonRequest<T = unknown>(url: string, options: RequestInit = {}): Promise<T> {
   const resp = await fetch(url, options);
-  const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+  const raw = await resp.text();
+  let data: Record<string, unknown>;
+  try {
+    data = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    const head = raw.trimStart().slice(0, 64).toLowerCase();
+    if (head.startsWith('<!doctype') || head.startsWith('<html')) {
+      throw new Error(
+        'API returned HTML instead of JSON. Check that the BFF URL (VITE_API_BASE / VITE_BFF_ORIGIN) points at the QA backend, not the static frontend.'
+      );
+    }
+    throw new Error('API returned a non-JSON response.');
+  }
   if (!resp.ok) {
     const d = data?.detail as unknown;
     let message = 'Request failed';

@@ -183,6 +183,11 @@ export async function runParallelStoryOrchestration(opts: {
             }
           }
           const mapped = mapOutputFilesToRunResult(item, files, {});
+          if (mapped.scCount === 0) {
+            throw new Error(
+              'Frontend POC returned no scenarios. Confirm FRONTEND_POC_URL on the BFF and Azure OpenAI credentials for QA-Agent-Frontend-Testing.'
+            );
+          }
           hierarchy = mergeStoryResultIntoBulkHierarchy(hierarchy, item, mapped.mappedStory);
         } else {
           const { files, qaReuseSummary, coverageAnalysis, intentPlan } = await generateStoryViaOrchestrate(
@@ -191,6 +196,11 @@ export async function runParallelStoryOrchestration(opts: {
             signal
           );
           const mapped = mapOutputFilesToRunResult(item, files, { qaReuseSummary, coverageAnalysis });
+          if (mapped.scCount === 0) {
+            throw new Error(
+              'Orchestration returned no feature files. For UI stories set Application type to Web App on step 1; for API backends use an OpenAPI base URL.'
+            );
+          }
           hierarchy = mergeStoryResultIntoBulkHierarchy(hierarchy, item, mapped.mappedStory);
           if (intentPlan) {
             useOrchestrationStore.getState().setIntentPlanForStory(String(item.jira_story_id), intentPlan);
@@ -232,6 +242,14 @@ export async function runParallelStoryOrchestration(opts: {
     if (failed > 0) {
       useOrchestrationStore.getState().setGenerateStatus({
         message: `${failed} of ${stories.length} stor${stories.length === 1 ? 'y' : 'ies'} failed.`,
+        type: 'error',
+        orchestrationSteps: null,
+      });
+    } else if (c.scenarioCount === 0) {
+      useOrchestrationStore.getState().setGenerateStatus({
+        message: useFrontendPoc
+          ? 'No scenarios were generated. Check FRONTEND_POC_URL and Azure OpenAI on the BFF.'
+          : 'No scenarios were generated. Use Web App application type for UI stories.',
         type: 'error',
         orchestrationSteps: null,
       });
