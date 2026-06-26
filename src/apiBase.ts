@@ -2,9 +2,8 @@
  * BFF URL helpers — parity with QA-Agent-Frontend/src/apiBase.js
  */
 
-/** Azure ACA QA backend; used in production builds when VITE_* env vars are unset. */
-const HARDCODED_ACA_BFF_ORIGIN =
-  'https://qa-agent-backend.wonderfulmeadow-636ac82e.centralus.azurecontainerapps.io';
+/** AKS QA backend; used in production builds when VITE_* env vars are unset. */
+const HARDCODED_ACA_BFF_ORIGIN = 'https://az-qa.phtn.ai/qa-agent-backend';
 
 function trimOrigin(v: string): string {
   return v.trim().replace(/\/$/, '');
