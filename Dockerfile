@@ -35,7 +35,7 @@ RUN apk add --no-cache curl jq
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY docker-entrypoint.sh /docker-entrypoint.sh
-RUN chmod +x /docker-entrypoint.sh
+RUN sed -i 's/\r$//' /docker-entrypoint.sh && chmod +x /docker-entrypoint.sh
 
 # Vite `base: '/frontend/'` emits asset URLs under /frontend/; mirror that on disk.
 COPY --from=build /app/dist/ /usr/share/nginx/html/frontend/
