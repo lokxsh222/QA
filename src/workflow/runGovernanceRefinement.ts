@@ -1,4 +1,6 @@
 import { apiUrl, jsonRequest, newId } from '@/apiBase';
+import { putFeatureFile } from '@/api/features';
+import { isWebAppApplicationType } from '@/lib/applicationType';
 import { buildPipelineStepsForUi } from '@/lib/orchestrationProgress';
 import {
   aggregateScenarioStepCountsFromHierarchy,
@@ -12,6 +14,7 @@ import {
 import { refinementTargetStoryKeys } from '@/lib/storyKeysEligible';
 import { closeOrchestrationStream, openOrchestrationStatusStream } from '@/lib/orchestrationStream';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
+import { useWizardStore } from '@/store/wizardStore';
 
 /** Re-run orchestrate with `qa_generation_refinement` for target stories (Governance step). */
 export async function runGovernanceRefinement(opts: {
@@ -30,10 +33,14 @@ export async function runGovernanceRefinement(opts: {
     apiBaseUrl,
     bulkHierarchy,
     primaryJiraIssueKey,
+    intentPlansByStory,
     setBulkHierarchy,
     setStats,
     setGenerateStatus,
   } = useOrchestrationStore.getState();
+  const useFrontendPoc = isWebAppApplicationType(
+    useWizardStore.getState().executionSetup.applicationType
+  );
 
   const storyKeys = refinementTargetStoryKeys(
     bulkHierarchy,
@@ -52,7 +59,7 @@ export async function runGovernanceRefinement(opts: {
     throw new Error(`API base URL / testing URL is required for story ${missing.jira_story_id}.`);
   }
 
-  const parallel = items.length > 1;
+  const parallel = !useFrontendPoc && items.length > 1;
   const initialSteps = buildPipelineStepsForUi(
     { agent_statuses: {}, orchestration_active: false },
     { holdLastStepForParallelBatch: parallel }
@@ -60,34 +67,75 @@ export async function runGovernanceRefinement(opts: {
   setGenerateStatus({
     message: `Regenerating ${items.length} stor${items.length === 1 ? 'y' : 'ies'} with governance notes…`,
     type: 'loading',
-    orchestrationSteps: initialSteps,
+    orchestrationSteps: useFrontendPoc ? null : initialSteps,
   });
 
-  openOrchestrationStatusStream(
-    (steps) => {
-      const prev = useOrchestrationStore.getState().generateStatus;
-      if (!prev || prev.type !== 'loading') return;
-      setGenerateStatus({ ...prev, orchestrationSteps: steps });
-    },
-    { holdLastStepForParallelBatch: parallel }
-  );
+  if (!useFrontendPoc) {
+    openOrchestrationStatusStream(
+      (steps) => {
+        const prev = useOrchestrationStore.getState().generateStatus;
+        if (!prev || prev.type !== 'loading') return;
+        setGenerateStatus({ ...prev, orchestrationSteps: steps });
+      },
+      { holdLastStepForParallelBatch: parallel }
+    );
+  }
 
   let hierarchy: unknown[] = Array.isArray(bulkHierarchy) ? [...bulkHierarchy] : [];
 
   try {
-    const results = await Promise.all(
-      items.map(async (item) => {
-        const body: Record<string, unknown> = {
-          request_id: newId(),
-          task_id: newId(),
-          thread_id: sessionId,
-          session_id: sessionId,
-          story_id: String(item.jira_story_id),
-          api_base_url: item.testing_url,
-          user_text: buildUserTextFromItem(item),
-          qa_generation_refinement: note,
-        };
-        try {
+    const refineOne = async (item: GenerationItem): Promise<{ ok: boolean }> => {
+      try {
+        if (useFrontendPoc) {
+          const jiraMarkdown = `${buildUserTextFromItem(item)}\n\nGENERATION_REFINEMENT (follow strictly; prioritize these scenarios):\n${note}\n`;
+          const poc = await jsonRequest<{
+            files?: { path?: string; content?: string }[];
+          }>(apiUrl('/api/qa/frontend-poc/generate'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              jira_markdown: jiraMarkdown,
+              frontend_base_url: item.testing_url,
+              run_snapshot: true,
+            }),
+            signal: opts.signal,
+          });
+          const files = Array.isArray(poc?.files) ? poc.files : [];
+          for (const fileEntry of files) {
+            const content = fileEntry?.content || '';
+            if (!content.trim()) continue;
+            const fileName =
+              (fileEntry?.path && fileEntry.path.split('/').pop()) || 'generated.feature';
+            try {
+              await putFeatureFile({
+                session_id: sessionId,
+                story_id: String(item.jira_story_id),
+                file_name: fileName,
+                content,
+                jira_key: item.key ?? undefined,
+              });
+            } catch (persistErr) {
+              console.warn('Failed to persist refined frontend POC feature file', persistErr);
+            }
+          }
+          const mapped = mapOutputFilesToRunResult(item, files, {});
+          hierarchy = mergeStoryResultIntoBulkHierarchy(hierarchy, item, mapped.mappedStory);
+        } else {
+          const prior = intentPlansByStory[String(item.jira_story_id)];
+          const body: Record<string, unknown> = {
+            request_id: newId(),
+            task_id: newId(),
+            thread_id: sessionId,
+            session_id: sessionId,
+            story_id: String(item.jira_story_id),
+            api_base_url: item.testing_url,
+            user_text: buildUserTextFromItem(item),
+            qa_generation_refinement: note,
+          };
+          if (Array.isArray(prior) && prior.length > 0) {
+            body.qa_accumulate_intents = true;
+            body.prior_intent_plan = prior;
+          }
           const orch = await jsonRequest<{
             output?: { files?: { path?: string; content?: string }[]; intent_plan?: unknown[] };
             context?: unknown;
@@ -107,21 +155,28 @@ export async function runGovernanceRefinement(opts: {
           if (Array.isArray(ip) && ip.length > 0) {
             useOrchestrationStore.getState().setIntentPlanForStory(String(item.jira_story_id), ip);
           }
-          return { ok: true };
-        } catch (e: unknown) {
-          if ((e as { name?: string }).name === 'AbortError') throw e;
-          const msg = humanizeFetchError(e instanceof Error ? e.message : String(e));
-          hierarchy = mergeStoryResultIntoBulkHierarchy(hierarchy, item, {
-            storyId: item.jira_story_id,
-            status: 'failed',
-            message: msg,
-            features: [],
-            test_count: 0,
-          });
-          return { ok: false };
         }
-      })
-    );
+        return { ok: true };
+      } catch (e: unknown) {
+        if ((e as { name?: string }).name === 'AbortError') throw e;
+        const msg = humanizeFetchError(e instanceof Error ? e.message : String(e));
+        hierarchy = mergeStoryResultIntoBulkHierarchy(hierarchy, item, {
+          storyId: item.jira_story_id,
+          status: 'failed',
+          message: msg,
+          features: [],
+          test_count: 0,
+        });
+        return { ok: false };
+      }
+    };
+
+    const results = useFrontendPoc ? [] : await Promise.all(items.map((item) => refineOne(item)));
+    if (useFrontendPoc) {
+      for (const item of items) {
+        results.push(await refineOne(item));
+      }
+    }
 
     setBulkHierarchy(hierarchy);
     const c = aggregateScenarioStepCountsFromHierarchy(hierarchy);
@@ -148,6 +203,8 @@ export async function runGovernanceRefinement(opts: {
     }
     return { anySuccess };
   } finally {
-    closeOrchestrationStream();
+    if (!useFrontendPoc) {
+      closeOrchestrationStream();
+    }
   }
 }
