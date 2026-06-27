@@ -184,6 +184,9 @@ export async function streamRunTests(
     summary?: RunTestsSummary;
     persistence?: RunTestsPersistencePayload;
   }) => {
+    if (ev.type === 'heartbeat') {
+      return;
+    }
     if (ev.type === 'log' && typeof ev.line === 'string') {
       if (ev.channel === 'stderr') {
         accStderr += `${ev.line}\n`;
@@ -306,6 +309,9 @@ export async function streamFrontendPocRun(
     filename?: string;
     scenario?: string;
   }) => {
+    if (ev.type === 'heartbeat') {
+      return;
+    }
     if (ev.type === 'log' && typeof ev.line === 'string') {
       if (ev.channel === 'stderr') {
         accStderr += `${ev.line}\n`;
