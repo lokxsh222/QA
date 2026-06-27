@@ -62,6 +62,7 @@ import {
   aggregateScenarioCountForStory,
   listPlannedScenarioLabelsForStory,
   listSanityRegressionItemsForStories,
+  primaryGeneratedFeatureContent,
   scenarioNamesFromSanitySelection,
   scenarioNamesFromSanitySelectionForStory,
   storyKeyForFeatureBasename,
@@ -1078,8 +1079,10 @@ export function RetestSignoffStep({
             ]);
           };
 
-        const attachOnVideo = (filename: string, scenario: string) => {
-          const url = frontendPocVideoUrl(filename);
+        const attachOnVideo = (filename: string, scenario: string, contentBase64?: string) => {
+          const url = contentBase64
+            ? `data:video/webm;base64,${contentBase64}`
+            : frontendPocVideoUrl(filename);
           if (!url) return;
           setLiveFlat((prev) => [
             ...prev,
@@ -1183,6 +1186,10 @@ export function RetestSignoffStep({
             ]);
             const pocRun = await streamFrontendPocRun({
               frontendBaseUrl: unifiedUrl,
+              generatedFeature: primaryGeneratedFeatureContent(
+                useOrchestrationStore.getState().bulkHierarchy,
+                scopeKeys[0] || ''
+              ),
               scenarioNames: scenarioNamesForBehave,
               signal,
               onLog: attachOnLog(totalScenarios),
@@ -1218,6 +1225,10 @@ export function RetestSignoffStep({
             ]);
             const pocRun = await streamFrontendPocRun({
               frontendBaseUrl: url,
+              generatedFeature: primaryGeneratedFeatureContent(
+                useOrchestrationStore.getState().bulkHierarchy,
+                sk
+              ),
               scenarioNames: scenarioNamesSub,
               signal,
               onLog: attachOnLog(capStory),
@@ -1567,8 +1578,10 @@ export function RetestSignoffStep({
                 ]);
               };
 
-              const onRetryVideo = (filename: string, scenario: string) => {
-                const url = frontendPocVideoUrl(filename);
+              const onRetryVideo = (filename: string, scenario: string, contentBase64?: string) => {
+                const url = contentBase64
+                  ? `data:video/webm;base64,${contentBase64}`
+                  : frontendPocVideoUrl(filename);
                 if (!url) return;
                 setLiveFlat((prev) => [
                   ...prev,
@@ -1586,6 +1599,10 @@ export function RetestSignoffStep({
               if (webAppRetry) {
                 await streamFrontendPocRun({
                   frontendBaseUrl: groupApi,
+                  generatedFeature: primaryGeneratedFeatureContent(
+                    useOrchestrationStore.getState().bulkHierarchy,
+                    groupStoryKey
+                  ),
                   scenarioNames: batchBehaveNames,
                   signal,
                   onLog: onRetryLog,

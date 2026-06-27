@@ -45,6 +45,7 @@ import {
   gapScenarioTitlesForStory,
   listPlannedScenarioLabelsForStory,
   pendingScenarioTitlesNotInBehaveReport,
+  primaryGeneratedFeatureContent,
   storyKeyForFeatureBasename,
 } from '@/lib/qaPipeline';
 import { createScenarioParser, buildScenarioLabel } from '@/lib/behaveStreamScenarioParser';
@@ -943,8 +944,10 @@ export function ExecuteTestSuiteStep({
           ]);
         };
 
-        const attachOnVideo = (filename: string, scenario: string) => {
-          const url = frontendPocVideoUrl(filename);
+        const attachOnVideo = (filename: string, scenario: string, contentBase64?: string) => {
+          const url = contentBase64
+            ? `data:video/webm;base64,${contentBase64}`
+            : frontendPocVideoUrl(filename);
           if (!url) return;
           setLiveFlat((prev) => [
             ...prev,
@@ -963,6 +966,24 @@ export function ExecuteTestSuiteStep({
           if (totalScenarios > 0) {
             setQueuedCount(totalScenarios);
           }
+          const generatedFeature = primaryGeneratedFeatureContent(
+            useOrchestrationStore.getState().bulkHierarchy,
+            storiesGeneratedForRun[0] || ''
+          );
+          if (!generatedFeature?.trim()) {
+            setLiveFlat((prev) => [
+              ...prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Playwright test run',
+                t: formatLogTime(),
+                kind: 'fail',
+                msg: 'Missing generated Gherkin in session. Run Generate Test Cases again before Execute.',
+              },
+            ]);
+            setPhase('complete');
+            return;
+          }
           setLiveFlat((prev) => [
             ...prev,
             {
@@ -975,6 +996,7 @@ export function ExecuteTestSuiteStep({
           ]);
           const pocRun = await streamFrontendPocRun({
             frontendBaseUrl: unifiedUrl,
+            generatedFeature,
             signal,
             onLog: attachOnLog(totalScenarios),
             onVideo: attachOnVideo,

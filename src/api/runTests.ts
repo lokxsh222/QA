@@ -241,10 +241,12 @@ export async function streamRunTests(
 export interface StreamFrontendPocRunOptions {
   frontendBaseUrl: string;
   headless?: boolean;
+  /** Gherkin from POST /generate — required on AKS (stateless pods). */
+  generatedFeature?: string;
   /** When set, Behave gets `-n` for each (scenario name substring). */
   scenarioNames?: string[];
   onLog?: (channel: 'stdout' | 'stderr', line: string) => void;
-  onVideo?: (filename: string, scenario: string) => void;
+  onVideo?: (filename: string, scenario: string, contentBase64?: string) => void;
   signal?: AbortSignal;
 }
 
@@ -265,6 +267,9 @@ export async function streamFrontendPocRun(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       frontend_base_url: base,
+      ...(opts.generatedFeature?.trim()
+        ? { generated_feature: opts.generatedFeature.trim() }
+        : {}),
       ...(opts.scenarioNames && opts.scenarioNames.length > 0
         ? { scenario_names: opts.scenarioNames }
         : {}),
@@ -308,6 +313,7 @@ export async function streamFrontendPocRun(
     returncode?: number;
     filename?: string;
     scenario?: string;
+    content_base64?: string;
   }) => {
     if (ev.type === 'heartbeat') {
       return;
@@ -324,7 +330,8 @@ export async function streamFrontendPocRun(
       return;
     }
     if (ev.type === 'video' && typeof ev.filename === 'string') {
-      onVideo?.(ev.filename, typeof ev.scenario === 'string' ? ev.scenario : '');
+      const b64 = typeof ev.content_base64 === 'string' ? ev.content_base64 : undefined;
+      onVideo?.(ev.filename, typeof ev.scenario === 'string' ? ev.scenario : '', b64);
       if (onVideo) await yieldMacrotask();
       return;
     }

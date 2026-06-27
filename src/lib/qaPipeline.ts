@@ -490,6 +490,18 @@ export function extractFeatureFilesForStoryFromBulkHierarchy(
   return out;
 }
 
+/** Gherkin text for Web App POST /run when AKS pods do not share disk. */
+export function primaryGeneratedFeatureContent(
+  hierarchy: unknown[],
+  storyId: string
+): string | undefined {
+  const files = extractFeatureFilesForStoryFromBulkHierarchy(hierarchy, storyId);
+  const generated = files.find((f) => /generated\.feature$/i.test(f.path));
+  const pick = generated || files[0];
+  const content = pick?.content?.trim();
+  return content || undefined;
+}
+
 /** Attach governance `coverage_analysis` to the matching story in bulkHierarchy (immutable). */
 export function mergeCoverageAnalysisIntoStory(
   hierarchy: unknown[],
