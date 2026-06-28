@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyBehaveReportScenarioPatch } from './behaveReport';
+import { applyBehaveReportScenarioPatch, aggregateScenarioStats, buildBehaveReportFromWebAppRun } from './behaveReport';
 
 describe('applyBehaveReportScenarioPatch', () => {
   it('patches scenario status without changing untouched scenarios', () => {
@@ -82,5 +82,73 @@ describe('applyBehaveReportScenarioPatch', () => {
 
     expect(merged).not.toBe(base);
     expect(merged[0].elements[0].status).toBe('passed');
+  });
+});
+
+describe('buildBehaveReportFromWebAppRun retry patch', () => {
+  const hierarchy = [
+    {
+      stories: [
+        {
+          storyId: 'STORY-1',
+          features: [
+            {
+              fileName: 'generated.feature',
+              parsedFeatures: [
+                {
+                  name: 'Frontend scenarios for POC-LOGIN-001',
+                  scenarios: [
+                    { name: 'Alpha' },
+                    { name: 'Beta' },
+                    { name: 'Gamma' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+
+  it('only patches scenarios present in passed/failed labels (partial retry)', () => {
+    const base = {
+      features: buildBehaveReportFromWebAppRun({
+        sessionId: 'sess',
+        storyId: 'STORY-1',
+        bulkHierarchy: hierarchy,
+        passedScenarioLabels: [
+          'Frontend scenarios for POC-LOGIN-001 — Alpha',
+          'Frontend scenarios for POC-LOGIN-001 — Beta',
+        ],
+        failedScenarioLabels: ['Frontend scenarios for POC-LOGIN-001 — Gamma'],
+      }),
+    };
+
+    type ScenarioEl = { name: string; status: string };
+    type FeatureBucket = { elements: ScenarioEl[] };
+
+    const retryPatch = buildBehaveReportFromWebAppRun({
+      sessionId: 'sess',
+      storyId: 'STORY-1',
+      bulkHierarchy: hierarchy,
+      passedScenarioLabels: ['Frontend scenarios for POC-LOGIN-001 — Gamma'],
+      failedScenarioLabels: [],
+    }) as FeatureBucket[];
+
+    expect(retryPatch[0].elements).toHaveLength(1);
+    expect(retryPatch[0].elements[0].name).toBe('Gamma');
+    expect(retryPatch[0].elements[0].status).toBe('passed');
+
+    const merged = applyBehaveReportScenarioPatch(base, retryPatch) as {
+      features: FeatureBucket[];
+    };
+    const agg = aggregateScenarioStats(merged.features);
+
+    expect(agg.passed).toBe(3);
+    expect(agg.failed).toBe(0);
+    expect(merged.features[0].elements.find((e: ScenarioEl) => e.name === 'Alpha')?.status).toBe('passed');
+    expect(merged.features[0].elements.find((e: ScenarioEl) => e.name === 'Beta')?.status).toBe('passed');
+    expect(merged.features[0].elements.find((e: ScenarioEl) => e.name === 'Gamma')?.status).toBe('passed');
   });
 });

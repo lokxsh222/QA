@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 
-export type LiveLogKind = 'run' | 'pass' | 'fail' | 'info';
+import type { LiveLogKind } from '@/lib/liveLogUtils';
+
+export type { LiveLogKind };
 
 export type LiveLogLine = {
   t: string;
@@ -9,28 +11,41 @@ export type LiveLogLine = {
   videoUrl?: string;
 };
 
+function kindPrefix(kind: LiveLogKind): { label: string; className: string } | null {
+  switch (kind) {
+    case 'pass':
+      return { label: 'PASS:', className: 'text-emerald-400 font-semibold' };
+    case 'fail':
+      return { label: 'FAIL:', className: 'text-red-400 font-semibold' };
+    case 'run':
+      return { label: 'Running:', className: 'text-zinc-500' };
+    default:
+      return null;
+  }
+}
+
 export function LiveLogLineView({ line }: { line: LiveLogLine }): ReactNode {
+  const prefix = kindPrefix(line.kind);
+  const msgClass =
+    line.kind === 'pass' ? 'text-zinc-300' : line.kind === 'fail' ? 'text-zinc-300' : line.kind === 'run' ? 'text-zinc-200' : 'text-zinc-500';
+
   return (
     <div className="space-y-1.5">
-      <div className="flex flex-wrap gap-x-2 gap-y-0.5">
-        <span className="text-zinc-600 shrink-0 tabular-nums">[{line.t}]</span>
-        {line.kind === 'pass' ? (
+      <div
+        className={
+          prefix
+            ? 'grid grid-cols-[auto_auto_minmax(0,1fr)] gap-x-2 items-baseline min-w-0'
+            : 'grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 items-baseline min-w-0'
+        }
+      >
+        <span className="text-zinc-600 shrink-0 tabular-nums whitespace-nowrap">[{line.t}]</span>
+        {prefix ? (
           <>
-            <span className="text-emerald-400 font-semibold shrink-0">PASS:</span>
-            <span className="text-zinc-300">{line.msg}</span>
-          </>
-        ) : line.kind === 'fail' ? (
-          <>
-            <span className="text-red-400 font-semibold shrink-0">FAIL:</span>
-            <span className="text-zinc-300">{line.msg}</span>
-          </>
-        ) : line.kind === 'run' ? (
-          <>
-            <span className="text-zinc-500 shrink-0">Running:</span>
-            <span className="text-zinc-200">{line.msg}</span>
+            <span className={`shrink-0 whitespace-nowrap ${prefix.className}`}>{prefix.label}</span>
+            <span className={`min-w-0 break-words ${msgClass}`}>{line.msg}</span>
           </>
         ) : (
-          <span className="text-zinc-500">{line.msg}</span>
+          <span className={`min-w-0 break-words col-start-2 ${msgClass}`}>{line.msg}</span>
         )}
       </div>
       {line.videoUrl ? (

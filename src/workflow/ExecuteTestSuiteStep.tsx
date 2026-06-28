@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type MutableRefObject } from 'react';
 import { flushSync } from 'react-dom';
 import {
   ChevronDown,
@@ -27,6 +27,18 @@ import { persistExecutionResults, streamFrontendPocRun, streamRunTests } from '@
 import { isWebAppApplicationType } from '@/lib/applicationType';
 import { persistWebAppRunResults } from '@/lib/webAppRunPersistence';
 import { frontendPocVideoUrl } from '@/lib/frontendPocVideo';
+import {
+  appendRecordingRowAtEnd,
+  applyRecordingToLiveFlat,
+  appendLiveLogWithBoundary,
+  formatLogTime,
+  inferLogKind,
+  lineForScenarioParser,
+  openScenarioFromParserState,
+  scenarioRecordingLogKind,
+  type LiveLogKind,
+  type PendingScenarioRecording,
+} from '@/lib/liveLogUtils';
 import { LiveLogLineView } from '@/workflow/LiveLogLineView';
 import { buildExecutePersistFields, formatDbPersistLog } from '@/lib/executeDbPersist';
 import { fetchLatestReport } from '@/api/reports';
@@ -77,11 +89,9 @@ function downloadExcelMapping() {
   URL.revokeObjectURL(url);
 }
 
-type LogKind = 'run' | 'pass' | 'fail' | 'info';
-
 interface EpicLogLine {
   t: string;
-  kind: LogKind;
+  kind: LiveLogKind;
   msg: string;
   videoUrl?: string;
 }
@@ -164,39 +174,6 @@ function stableFailedRowId(scenarioReportKey: string): string {
   return parts[0] || scenarioReportKey || 'scenario';
 }
 
-function formatLogTime(): string {
-  const d = new Date();
-  const pad = (n: number) => n.toString().padStart(2, '0');
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${Math.floor(d.getMilliseconds() / 10)
-    .toString()
-    .padStart(2, '0')}`;
-}
-
-function inferLogKind(line: string, channel: 'stdout' | 'stderr'): LogKind {
-  const l = line.toLowerCase();
-  if (channel === 'stderr') return l.includes('error') || l.includes('traceback') ? 'fail' : 'info';
-  if (/\.\.\.\s+failed|\bassertionerror\b|\bassert\s+false\b/i.test(line)) return 'fail';
-  if (/\.\.\.\s+passed|\bpassed\b/i.test(line) && /scenario|feature|step/i.test(l)) return 'pass';
-  if (/scenario|feature|running|\bwhen\b|\bgiven\b|\bthen\b/i.test(l)) return 'run';
-  return 'info';
-}
-
-/** Use inner text when log lines wrap Behave output in JSON so the scenario parser can match headers. */
-function lineForScenarioParser(raw: string): string {
-  const t = raw.trim();
-  if (!t.startsWith('{')) return raw;
-  try {
-    const o = JSON.parse(t) as Record<string, unknown>;
-    for (const k of ['message', 'msg', 'text', 'line', 'body']) {
-      const v = o[k];
-      if (typeof v === 'string' && v.trim()) return v;
-    }
-  } catch {
-    /* ignore */
-  }
-  return raw;
-}
-
 function failedRowsFromReport(report: unknown, retryLedger?: Map<string, number>): FailedRow[] {
   const features = getBehaveFeatureList(report);
   const rows: FailedRow[] = [];
@@ -237,7 +214,29 @@ function formatElapsed(ms: number): string {
   return `${m}:${s.toString().padStart(2, '0')}.${cs}`;
 }
 
-type FlatLogRow = { epicKey: string; epicTitle: string; t: string; kind: LogKind; msg: string; videoUrl?: string };
+type FlatLogRow = { epicKey: string; epicTitle: string; t: string; kind: LiveLogKind; msg: string; videoUrl?: string };
+
+function appendLiveLogRow(
+  prev: FlatLogRow[],
+  row: FlatLogRow,
+  boundaryLine: string,
+  pendingRef: MutableRefObject<PendingScenarioRecording<FlatLogRow> | null>
+): FlatLogRow[] {
+  const applied = appendLiveLogWithBoundary(prev, row, boundaryLine, pendingRef.current);
+  pendingRef.current = applied.pending;
+  return applied.rows;
+}
+
+function applyRecordingRow(
+  prev: FlatLogRow[],
+  row: FlatLogRow,
+  scenario: string,
+  pendingRef: MutableRefObject<PendingScenarioRecording<FlatLogRow> | null>
+): FlatLogRow[] {
+  const applied = applyRecordingToLiveFlat(prev, row, scenario, pendingRef.current);
+  pendingRef.current = applied.pending;
+  return applied.rows;
+}
 
 function groupLinesForDisplay(flat: FlatLogRow[]) {
   const order: string[] = [];
@@ -387,6 +386,7 @@ export function ExecuteTestSuiteStep({
   const [liveFlat, setLiveFlat] = useState<FlatLogRow[]>([]);
   const [parserRunning, setParserRunning] = useState(0);
   const parserRef = useRef(createScenarioParser());
+  const pendingRecordingRef = useRef<PendingScenarioRecording<FlatLogRow> | null>(null);
   const runAbortRef = useRef<AbortController | null>(null);
 
   const lastMergedReportRef = useRef<unknown>(null);
@@ -404,6 +404,8 @@ export function ExecuteTestSuiteStep({
   const runStartedAtRef = useRef<number | null>(null);
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const finalElapsedRef = useRef<number>(0);
+  /** Wall clock when the current retry segment started (excludes idle gap before user clicks Retry). */
+  const retrySegmentStartedAtRef = useRef<number | null>(null);
 
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
@@ -423,42 +425,62 @@ export function ExecuteTestSuiteStep({
   }, [publishPhase]);
 
   useEffect(() => {
-    if (phase === 'idle') {
-      setElapsedMs(0);
-      finalElapsedRef.current = 0;
-      runStartedAtRef.current = null;
+    const stopTick = () => {
       if (tickRef.current) {
         clearInterval(tickRef.current);
         tickRef.current = null;
       }
+    };
+
+    if (phase === 'idle') {
+      setElapsedMs(0);
+      finalElapsedRef.current = 0;
+      runStartedAtRef.current = null;
+      retrySegmentStartedAtRef.current = null;
+      stopTick();
       return;
     }
 
     if (phase === 'running') {
-      runStartedAtRef.current = Date.now();
-      if (tickRef.current) clearInterval(tickRef.current);
+      retrySegmentStartedAtRef.current = null;
+      if (!runStartedAtRef.current) {
+        runStartedAtRef.current = Date.now();
+      }
+      stopTick();
       tickRef.current = setInterval(() => {
         if (runStartedAtRef.current) {
           setElapsedMs(Date.now() - runStartedAtRef.current);
         }
       }, 100);
-      return () => {
-        if (tickRef.current) clearInterval(tickRef.current);
-        tickRef.current = null;
-      };
+      return stopTick;
+    }
+
+    if (phase === 'complete' && retryExecuting) {
+      if (!retrySegmentStartedAtRef.current) {
+        retrySegmentStartedAtRef.current = Date.now();
+      }
+      stopTick();
+      tickRef.current = setInterval(() => {
+        if (retrySegmentStartedAtRef.current) {
+          setElapsedMs(
+            finalElapsedRef.current + (Date.now() - retrySegmentStartedAtRef.current)
+          );
+        }
+      }, 100);
+      return stopTick;
     }
 
     if (phase === 'complete') {
-      if (tickRef.current) {
-        clearInterval(tickRef.current);
-        tickRef.current = null;
-      }
-      if (runStartedAtRef.current) {
+      stopTick();
+      if (retrySegmentStartedAtRef.current) {
+        finalElapsedRef.current += Date.now() - retrySegmentStartedAtRef.current;
+        retrySegmentStartedAtRef.current = null;
+      } else if (runStartedAtRef.current) {
         finalElapsedRef.current = Date.now() - runStartedAtRef.current;
-        setElapsedMs(finalElapsedRef.current);
       }
+      setElapsedMs(finalElapsedRef.current);
     }
-  }, [phase]);
+  }, [phase, retryExecuting]);
 
   const executionComplete = phase === 'complete';
   const isRunning = phase === 'running';
@@ -593,14 +615,8 @@ export function ExecuteTestSuiteStep({
 
             const batchDiag = groupJobs.map((j) => j.displayId).join(', ');
             parserRef.current = createScenarioParser();
-            const totalScenarios = batchBehaveNames.length;
-            setQueuedCount(totalScenarios);
-            setPassedCountDisplay(0);
-            setFailedCountDisplay(0);
+            pendingRecordingRef.current = null;
             setParserRunning(0);
-            setProgressPct(0);
-            setLiveFailedLabels([]);
-            setPassedDetailLabels([]);
 
             try {
               const webAppRetry = isWebAppApplicationType(
@@ -623,35 +639,23 @@ export function ExecuteTestSuiteStep({
               const onRetryLog = (channel: 'stdout' | 'stderr', line: string) => {
                 parserRef.current.onLine(lineForScenarioParser(line));
                 const st = parserRef.current.state;
-                const cap =
-                  totalScenarios > 0 && st.summaryScenarioCap > 0
-                    ? Math.min(totalScenarios, st.summaryScenarioCap)
-                    : totalScenarios;
                 const run = st.active || st.stepPulse ? 1 : 0;
-                const done = st.completedPass + st.completedFail;
-                const queued = cap > 0 ? Math.max(0, cap - done - run) : 0;
-                setQueuedCount(queued);
-                setPassedCountDisplay(st.completedPass);
-                setFailedCountDisplay(st.completedFail);
                 setParserRunning(run);
-                setPassedDetailLabels([...st.passedScenarioLabels]);
-                setLiveFailedLabels([...st.failedScenarioLabels]);
                 setRunningScenarioLabel(runningLabelFromParserState(st));
-                if (cap > 0) {
-                  setProgressPct(Math.min(99, Math.round(((done + run) / cap) * 100)));
-                } else {
-                  setProgressPct((p) => Math.min(95, p + 1));
-                }
-                setLiveFlat((prev) => [
-                  ...prev,
-                  {
-                    epicKey: 'BEHAVE',
-                    epicTitle: webAppRetry ? 'Playwright test run' : 'Behave test run',
-                    t: formatLogTime(),
-                    kind: inferLogKind(line, channel),
-                    msg: channel === 'stderr' ? `[retry stderr] ${line}` : `[retry] ${line}`,
-                  },
-                ]);
+                setLiveFlat((prev) =>
+                  appendLiveLogRow(
+                    prev,
+                    {
+                      epicKey: 'BEHAVE',
+                      epicTitle: webAppRetry ? 'Playwright test run' : 'Behave test run',
+                      t: formatLogTime(),
+                      kind: inferLogKind(line, channel),
+                      msg: channel === 'stderr' ? `[retry stderr] ${line}` : `[retry] ${line}`,
+                    },
+                    lineForScenarioParser(line),
+                    pendingRecordingRef
+                  )
+                );
               };
 
               const onRetryVideo = (filename: string, scenario: string, contentBase64?: string) => {
@@ -659,17 +663,26 @@ export function ExecuteTestSuiteStep({
                   ? `data:video/webm;base64,${contentBase64}`
                   : frontendPocVideoUrl(filename);
                 if (!url) return;
-                setLiveFlat((prev) => [
-                  ...prev,
-                  {
+                const st = parserRef.current.state;
+                const openScenario = openScenarioFromParserState(st);
+                const kind = scenario
+                  ? scenarioRecordingLogKind(
+                      scenario,
+                      st.failedScenarioLabels,
+                      st.passedScenarioLabels,
+                      openScenario
+                    )
+                  : 'info';
+                setLiveFlat((prev) =>
+                  appendRecordingRowAtEnd(prev, {
                     epicKey: 'BEHAVE',
                     epicTitle: 'Playwright test run',
                     t: formatLogTime(),
-                    kind: 'pass',
+                    kind,
                     msg: scenario ? `[retry] Recording · ${scenario}` : `[retry] Recording · ${filename}`,
                     videoUrl: url,
-                  },
-                ]);
+                  })
+                );
               };
 
               let pocRetryReturncode = 0;
@@ -704,7 +717,7 @@ export function ExecuteTestSuiteStep({
                       epicKey: 'BEHAVE',
                       epicTitle: 'Behave test run',
                       t: formatLogTime(),
-                      kind: line.kind as LogKind,
+                      kind: line.kind as LiveLogKind,
                       msg: line.msg,
                     },
                   ]);
@@ -713,12 +726,7 @@ export function ExecuteTestSuiteStep({
 
               parserRef.current.flush();
               const st = parserRef.current.state;
-              setPassedCountDisplay(st.completedPass);
-              setFailedCountDisplay(st.completedFail);
               setParserRunning(0);
-              setQueuedCount(0);
-              setPassedDetailLabels([...st.passedScenarioLabels]);
-              setLiveFailedLabels([...st.failedScenarioLabels]);
               setRunningScenarioLabel(null);
 
               let merged: unknown;
@@ -912,11 +920,13 @@ export function ExecuteTestSuiteStep({
     setRunningScenarioLabel(null);
     setRetryLogLines([]);
     setLiveFlat([]);
+    pendingRecordingRef.current = null;
     setParserRunning(0);
     setPublishPhase('idle');
     setPublishError(null);
     setPublishedBugs([]);
     parserRef.current = createScenarioParser();
+    pendingRecordingRef.current = null;
 
     if (storiesGeneratedForRun.length === 0) {
       setLiveFlat([
@@ -1016,16 +1026,20 @@ export function ExecuteTestSuiteStep({
               setProgressPct((p) => Math.min(95, p + 1));
             }
           });
-          setLiveFlat((prev) => [
-            ...prev,
-            {
-              epicKey: 'BEHAVE',
-              epicTitle: 'Behave test run',
-              t: formatLogTime(),
-              kind: inferLogKind(line, channel),
-              msg: channel === 'stderr' ? `[stderr] ${line}` : line,
-            },
-          ]);
+          setLiveFlat((prev) =>
+            appendLiveLogRow(
+              prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Behave test run',
+                t: formatLogTime(),
+                kind: inferLogKind(line, channel),
+                msg: channel === 'stderr' ? `[stderr] ${line}` : line,
+              },
+              lineForScenarioParser(line),
+              pendingRecordingRef
+            )
+          );
         };
 
         const attachOnVideo = (filename: string, scenario: string, contentBase64?: string) => {
@@ -1033,17 +1047,31 @@ export function ExecuteTestSuiteStep({
             ? `data:video/webm;base64,${contentBase64}`
             : frontendPocVideoUrl(filename);
           if (!url) return;
-          setLiveFlat((prev) => [
-            ...prev,
-            {
-              epicKey: 'BEHAVE',
-              epicTitle: 'Playwright test run',
-              t: formatLogTime(),
-              kind: 'pass',
-              msg: scenario ? `Scenario recording · ${scenario}` : `Scenario recording · ${filename}`,
-              videoUrl: url,
-            },
-          ]);
+          const st = parserRef.current.state;
+          const openScenario = openScenarioFromParserState(st);
+          const kind = scenario
+            ? scenarioRecordingLogKind(
+                scenario,
+                st.failedScenarioLabels,
+                st.passedScenarioLabels,
+                openScenario
+              )
+            : 'info';
+          setLiveFlat((prev) =>
+            applyRecordingRow(
+              prev,
+              {
+                epicKey: 'BEHAVE',
+                epicTitle: 'Playwright test run',
+                t: formatLogTime(),
+                kind,
+                msg: scenario ? `Scenario recording · ${scenario}` : `Scenario recording · ${filename}`,
+                videoUrl: url,
+              },
+              scenario,
+              pendingRecordingRef
+            )
+          );
         };
 
         if (webAppRun) {
@@ -1168,7 +1196,7 @@ export function ExecuteTestSuiteStep({
                 epicKey: 'BEHAVE',
                 epicTitle: 'Behave test run',
                 t: formatLogTime(),
-                kind: line.kind as LogKind,
+                kind: line.kind as LiveLogKind,
                 msg: line.msg,
               },
             ]);
@@ -1204,6 +1232,7 @@ export function ExecuteTestSuiteStep({
             ]);
 
             parserRef.current = createScenarioParser();
+            pendingRecordingRef.current = null;
 
             const seqRun = await streamRunTests({
               ...executeRunPersistOpts,
@@ -1223,7 +1252,7 @@ export function ExecuteTestSuiteStep({
                 epicKey: 'BEHAVE',
                 epicTitle: 'Behave test run',
                 t: formatLogTime(),
-                kind: line.kind as LogKind,
+                kind: line.kind as LiveLogKind,
                 msg: line.msg,
               },
               ]);
@@ -1268,6 +1297,7 @@ export function ExecuteTestSuiteStep({
             ]);
 
             parserRef.current = createScenarioParser();
+            pendingRecordingRef.current = null;
             const followTotal = queuedScenarioTitlesGap.length;
             setQueuedCount(followTotal);
             setPassedCountDisplay(0);
@@ -1334,7 +1364,7 @@ export function ExecuteTestSuiteStep({
                 epicKey: 'BEHAVE',
                 epicTitle: 'Behave test run',
                 t: formatLogTime(),
-                kind: line.kind as LogKind,
+                kind: line.kind as LiveLogKind,
                 msg: line.msg,
               },
               ]);
@@ -1367,6 +1397,7 @@ export function ExecuteTestSuiteStep({
               ]);
 
               parserRef.current = createScenarioParser();
+              pendingRecordingRef.current = null;
               const followTotal = titlesThis.length;
               setQueuedCount(followTotal);
               setPassedCountDisplay(0);
@@ -1441,7 +1472,7 @@ export function ExecuteTestSuiteStep({
                 epicKey: 'BEHAVE',
                 epicTitle: 'Behave test run',
                 t: formatLogTime(),
-                kind: line.kind as LogKind,
+                kind: line.kind as LiveLogKind,
                 msg: line.msg,
               },
                 ]);
@@ -1465,7 +1496,7 @@ export function ExecuteTestSuiteStep({
                 epicKey: 'BEHAVE',
                 epicTitle: 'Behave test run',
                 t: formatLogTime(),
-                kind: line.kind as LogKind,
+                kind: line.kind as LiveLogKind,
                 msg: `[db] Final sync: ${line.msg.replace('[db] ', '')}`,
               },
             ]);
@@ -1641,7 +1672,13 @@ export function ExecuteTestSuiteStep({
             <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Execution time</p>
             <p className="mt-1 text-xl font-bold tabular-nums text-[#d4a574]">{formatElapsed(elapsedMs)}</p>
             <p className="text-[10px] text-muted-foreground mt-0.5">
-              {phase === 'idle' ? 'Starts when you run' : executionComplete ? 'Final duration' : 'Live'}
+              {phase === 'idle'
+                ? 'Starts when you run'
+                : retryExecuting
+                  ? 'Retry in progress'
+                  : executionComplete
+                    ? 'Final duration'
+                    : 'Live'}
             </p>
           </div>
           <Button
@@ -1787,7 +1824,7 @@ export function ExecuteTestSuiteStep({
             <ExpandableStatusCard
               label="Running"
               value={runningCount}
-              defaultOpen={isRunning}
+              defaultOpen={isRunning || retryExecuting}
               className="bg-blue-950/70 text-blue-200 border-blue-800/30"
             >
               {runningCount > 0 && runningScenarioLabel ? (

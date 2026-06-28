@@ -389,14 +389,14 @@ export function buildBehaveReportFromWebAppRun(opts: {
             const scenarioName = String(sc.name || '').trim();
             if (!scenarioName) continue;
             const label = buildScenarioLabel(featureName, scenarioName);
-            let status = 'passed';
-            if (failedSet.has(label)) status = 'failed';
-            else if (!passedSet.has(label) && failedSet.size + passedSet.size > 0) status = 'skipped';
+            const inPassed = passedSet.has(label);
+            const inFailed = failedSet.has(label);
+            if (!inPassed && !inFailed) continue;
             bucket.elements.push({
               type: 'scenario',
               name: scenarioName,
-              status,
-              steps: [{ name: 'Web App Playwright run', result: { status, duration: 0 } }],
+              status: inFailed ? 'failed' : 'passed',
+              steps: [{ name: 'Web App Playwright run', result: { status: inFailed ? 'failed' : 'passed', duration: 0 } }],
             });
           }
         }

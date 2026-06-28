@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronRight } from 'lucide-react';
+import { Check, ChevronRight, Loader2 } from 'lucide-react';
 import { WORKFLOW_STEP_COUNT, WORKFLOW_STEP_LABELS } from '@/lib/workflowSteps';
 import { WelcomeHeaderBar } from '@/components/WelcomeHeaderBar';
 import { EpicScopeCombobox } from '@/components/EpicScopeCombobox';
@@ -137,6 +137,7 @@ function ExecutionSetupStep({
   sprintDisplayText,
   sprintLoading,
   jiraApiError,
+  jiraFetching,
 }: {
   onFetchJira: () => void | Promise<void>;
   onResetDefaults: () => void;
@@ -146,6 +147,8 @@ function ExecutionSetupStep({
   sprintDisplayText: string;
   sprintLoading: boolean;
   jiraApiError: string;
+  /** True while Fetch Jira Tickets is in progress — form stays idle/disabled. */
+  jiraFetching: boolean;
 }) {
   const executionSetup = useWizardStore((s) => s.executionSetup);
   const updateExecutionSetup = useWizardStore((s) => s.updateExecutionSetup);
@@ -165,14 +168,16 @@ function ExecutionSetupStep({
   const featureSelectValue =
     executionSetup.feature === '' || !executionSetup.feature ? FEATURE_NONE : executionSetup.feature;
 
-  const scopeDisabled = showProjectHint;
+  const scopeDisabled = showProjectHint || jiraFetching;
   const showBrowser = executionSetup.applicationType !== 'API';
+  const formLocked = jiraFetching;
 
   return (
     <Card
       className={cn(
-        'border-border/60 shadow-sm max-w-3xl mx-auto w-full',
-        'dark:border-border'
+        'border-border/60 shadow-sm max-w-3xl mx-auto w-full relative',
+        'dark:border-border',
+        formLocked && 'pointer-events-none opacity-75'
       )}
     >
       <CardContent className="p-6 sm:p-8 space-y-8">
@@ -186,6 +191,12 @@ function ExecutionSetupStep({
               {jiraApiError}
             </p>
           ) : null}
+          {jiraFetching ? (
+            <p className="text-sm text-[#d4a574] leading-relaxed flex items-center gap-2" role="status">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden />
+              Fetching Jira tickets…
+            </p>
+          ) : null}
         </header>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-6">
@@ -194,6 +205,7 @@ function ExecutionSetupStep({
             <Select
               value={executionSetup.applicationType}
               onValueChange={(v) => updateExecutionSetup({ applicationType: v })}
+              disabled={formLocked}
             >
               <SelectTrigger className="border-border/80 bg-background dark:bg-black/20">
                 <SelectValue />
@@ -225,6 +237,7 @@ function ExecutionSetupStep({
                     feature: '',
                   })
                 }
+                disabled={formLocked}
               >
                 <SelectTrigger className="border-border/80 bg-background dark:bg-black/20">
                   <SelectValue placeholder="Select a Jira project" />
@@ -254,6 +267,7 @@ function ExecutionSetupStep({
                 <Select
                   value={executionSetup.browser}
                   onValueChange={(v) => updateExecutionSetup({ browser: v })}
+                  disabled={formLocked}
                 >
                   <SelectTrigger className="border-border/80 bg-background dark:bg-black/20">
                     <SelectValue />
@@ -307,13 +321,33 @@ function ExecutionSetupStep({
           </div>
         </div>
 
-        <footer className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2 border-t border-border/50 dark:border-border">
-          <Button type="button" variant="ghost" className="text-muted-foreground hover:text-foreground" onClick={onResetDefaults}>
+        <footer className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2 border-t border-border/50 dark:border-border pointer-events-auto">
+          <Button
+            type="button"
+            variant="ghost"
+            className="text-muted-foreground hover:text-foreground"
+            onClick={onResetDefaults}
+            disabled={formLocked}
+          >
             Reset Defaults
           </Button>
-          <Button type="button" className={cn('gap-1.5 px-6', ACCENT_BTN)} onClick={onFetchJira}>
-            Fetch Jira Tickets
-            <ChevronRight className="h-4 w-4" aria-hidden />
+          <Button
+            type="button"
+            className={cn('gap-1.5 px-6', ACCENT_BTN)}
+            onClick={onFetchJira}
+            disabled={formLocked}
+          >
+            {jiraFetching ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                Fetching…
+              </>
+            ) : (
+              <>
+                Fetch Jira Tickets
+                <ChevronRight className="h-4 w-4" aria-hidden />
+              </>
+            )}
           </Button>
         </footer>
       </CardContent>
@@ -366,7 +400,6 @@ export function ExecuteWorkflowView({
   const workflowContentRef = useRef<HTMLDivElement>(null);
 
   const generateStatus = useOrchestrationStore((s) => s.generateStatus);
-  const navigationLocked = generateStatus?.type === 'loading';
 
   const token = useOrchestrationStore((s) => s.jiraAccessToken);
   const jiraEpicOptions = useOrchestrationStore((s) => s.jiraEpicOptions);
@@ -376,6 +409,9 @@ export function ExecuteWorkflowView({
   const [jiraProjectOptions, setJiraProjectOptions] = useState<{ key: string; name: string }[]>([]);
   const [jiraListErr, setJiraListErr] = useState('');
   const [jiraFetchErr, setJiraFetchErr] = useState('');
+  const [jiraFetching, setJiraFetching] = useState(false);
+
+  const navigationLocked = generateStatus?.type === 'loading' || jiraFetching;
 
   const jiraProjectKey = useWizardStore((s) => s.executionSetup.projectId);
   const executionFeature = useWizardStore((s) => s.executionSetup.feature);
@@ -476,6 +512,7 @@ export function ExecuteWorkflowView({
   }, [jiraEpicOptions, executionFeature]);
 
   const handleFetchJira = async () => {
+    if (jiraFetching) return;
     setJiraFetchErr('');
     const pid = useWizardStore.getState().executionSetup.projectId;
     if (!pid || pid === PROJECT_NONE) {
@@ -490,12 +527,15 @@ export function ExecuteWorkflowView({
       setJiraFetchErr('No epics found for this project. Add epics in Jira or pick a different project.');
       return;
     }
+    setJiraFetching(true);
     try {
       const stories = await fetchJiraStories(epicKeys, token);
       setJiraStories(stories);
       setWorkflowStep(2);
     } catch (e) {
       setJiraFetchErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setJiraFetching(false);
     }
   };
 
@@ -639,6 +679,7 @@ export function ExecuteWorkflowView({
             sprintDisplayText={sprintDisplayText}
             sprintLoading={sprintLoading}
             jiraApiError={jiraApiError}
+            jiraFetching={jiraFetching}
           />
         ) : workflowStep === 2 ? (
           <ReviewRequirementsStep
