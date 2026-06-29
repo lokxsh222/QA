@@ -4,6 +4,7 @@ import { useLocation } from 'wouter';
 import { cn } from '@/lib/utils';
 import { bffAbsoluteUrl } from '@/apiBase';
 import { setJiraGateSkipped } from '@/lib/jiraGate';
+import { hydrateJiraCloudIdFromUrl } from '@/api/jiraBrowse';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { AuthAmbientBackdrop } from '@/pages/auth/AuthAmbientBackdrop';
 
@@ -18,6 +19,7 @@ export default function ConnectJiraPage() {
 
   useEffect(() => {
     useOrchestrationStore.getState().hydrateJiraTokenFromUrl();
+    hydrateJiraCloudIdFromUrl();
     useOrchestrationStore.getState().stripTokenFromUrl();
   }, []);
 

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { JiraEpicRow, JiraStoryRow } from '@/api/jiraBrowse';
+import { writeJiraCloudId } from '@/api/jiraBrowse';
 
 const SESSION_KEY = 'qa_agent_session_id';
 const JIRA_TOKEN_KEY = 'jira_access_token';
@@ -155,6 +156,7 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
   clearJiraAccessToken: () => {
     if (typeof window !== 'undefined') {
       window.localStorage.removeItem(JIRA_TOKEN_KEY);
+      writeJiraCloudId(null);
     }
     set({ jiraAccessToken: null });
   },
@@ -167,7 +169,7 @@ export const useOrchestrationStore = create<OrchestrationState>((set, get) => ({
   stripTokenFromUrl: () => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
-    if (!params.get('token')) return;
+    if (!params.get('token') && !params.get('cloud_id')) return;
     const path = window.location.pathname || '/';
     window.history.replaceState({ qaGa: 'workspace' }, document.title, path);
   },

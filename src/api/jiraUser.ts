@@ -1,4 +1,5 @@
 import { apiUrl } from '@/apiBase';
+import { hydrateJiraCloudIdFromUrl, readJiraCloudId } from '@/api/jiraBrowse';
 
 /** Shape from `GET /rest/api/3/myself` (proxied as `GET /api/qa/jira/test/me`). */
 export interface JiraMyself {
@@ -25,9 +26,14 @@ export async function fetchJiraMyself(accessToken: string): Promise<JiraMyself> 
   const trimmed = accessToken.trim();
   if (!trimmed) throw new Error('Missing Jira access token');
 
-  const resp = await fetch(apiUrl('/api/qa/jira/test/me'), {
-    headers: { Authorization: `Bearer ${trimmed}`, Accept: 'application/json' },
-  });
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${trimmed}`,
+    Accept: 'application/json',
+  };
+  const cloudId = readJiraCloudId();
+  if (cloudId) headers['X-Jira-Cloud-Id'] = cloudId;
+
+  const resp = await fetch(apiUrl('/api/qa/jira/test/me'), { headers });
   const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
   if (!resp.ok) {
     const detail = data?.detail;

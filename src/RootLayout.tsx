@@ -13,6 +13,7 @@ import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { useAuthStore } from '@/store/authStore';
 import { useUserStore } from '@/store/userStore';
 import { fetchJiraMyself, fetchJiraProfileAvatarBlobUrl } from '@/api/jiraUser';
+import { hydrateJiraCloudIdFromUrl } from '@/api/jiraBrowse';
 import type { Project } from '@shared/schema';
 import SettingsPage from '@/pages/SettingsPage';
 import { upsertProjectRegistry } from '@/lib/projectRegistry';
@@ -84,6 +85,7 @@ export function RootLayout() {
 
   useEffect(() => {
     useOrchestrationStore.getState().hydrateJiraTokenFromUrl();
+    hydrateJiraCloudIdFromUrl();
     useOrchestrationStore.getState().stripTokenFromUrl();
   }, []);
 

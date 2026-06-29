@@ -18,8 +18,13 @@ import {
   fetchJiraActiveSprints,
   fetchJiraEpics,
   fetchJiraProjects,
+  fetchJiraSites,
   fetchJiraStories,
+  formatJiraSiteLabel,
+  readJiraCloudId,
+  writeJiraCloudId,
   type JiraActiveSprintRow,
+  type JiraSiteRow,
 } from '@/api/jiraBrowse';
 import { fetchLatestReport } from '@/api/reports';
 import { fetchQaDataPreview } from '@/api/qaData';
@@ -132,6 +137,10 @@ function WorkflowStepper({
 function ExecutionSetupStep({
   onFetchJira,
   onResetDefaults,
+  jiraSites,
+  jiraCloudId,
+  onJiraSiteChange,
+  jiraProjectsLoading,
   jiraProjectOptions,
   featureOptions,
   sprintDisplayText,
@@ -141,6 +150,10 @@ function ExecutionSetupStep({
 }: {
   onFetchJira: () => void | Promise<void>;
   onResetDefaults: () => void;
+  jiraSites: JiraSiteRow[];
+  jiraCloudId: string;
+  onJiraSiteChange: (cloudId: string) => void;
+  jiraProjectsLoading: boolean;
   jiraProjectOptions: { key: string; name: string }[];
   featureOptions: { value: string; label: string }[];
   /** Read-only sprint line (Jira Agile); selection stays disabled. */
@@ -168,9 +181,10 @@ function ExecutionSetupStep({
   const featureSelectValue =
     executionSetup.feature === '' || !executionSetup.feature ? FEATURE_NONE : executionSetup.feature;
 
-  const scopeDisabled = showProjectHint || jiraFetching;
+  const scopeDisabled = showProjectHint || jiraFetching || jiraProjectsLoading;
   const showBrowser = executionSetup.applicationType !== 'API';
-  const formLocked = jiraFetching;
+  const formLocked = jiraFetching || jiraProjectsLoading;
+  const needsSitePick = jiraSites.length > 1 && !jiraCloudId;
 
   return (
     <Card
@@ -191,6 +205,12 @@ function ExecutionSetupStep({
               {jiraApiError}
             </p>
           ) : null}
+          {jiraProjectsLoading ? (
+            <p className="text-sm text-muted-foreground leading-relaxed flex items-center gap-2" role="status">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden />
+              Loading Jira projects for selected site…
+            </p>
+          ) : null}
           {jiraFetching ? (
             <p className="text-sm text-[#d4a574] leading-relaxed flex items-center gap-2" role="status">
               <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden />
@@ -200,6 +220,33 @@ function ExecutionSetupStep({
         </header>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-6">
+          {jiraSites.length > 1 ? (
+            <div className="space-y-2 md:col-span-2">
+              <label className="text-sm font-medium text-muted-foreground">Jira site</label>
+              <Select
+                value={jiraCloudId || ''}
+                onValueChange={onJiraSiteChange}
+                disabled={formLocked}
+              >
+                <SelectTrigger className="border-border/80 bg-background dark:bg-black/20">
+                  <SelectValue placeholder="Select a Jira site" />
+                </SelectTrigger>
+                <SelectContent>
+                  {jiraSites.map((site) => (
+                    <SelectItem key={site.cloud_id} value={site.cloud_id}>
+                      {formatJiraSiteLabel(site)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {needsSitePick ? (
+                <p className="text-xs text-muted-foreground pt-1 leading-relaxed">
+                  Choose the Jira site first — projects load after you select a site.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="space-y-2 md:col-span-2">
             <label className="text-sm font-medium text-muted-foreground">Application Type</label>
             <Select
@@ -237,7 +284,7 @@ function ExecutionSetupStep({
                     feature: '',
                   })
                 }
-                disabled={formLocked}
+                disabled={formLocked || needsSitePick}
               >
                 <SelectTrigger className="border-border/80 bg-background dark:bg-black/20">
                   <SelectValue placeholder="Select a Jira project" />
@@ -407,6 +454,10 @@ export function ExecuteWorkflowView({
   const setJiraStories = useOrchestrationStore((s) => s.setJiraStories);
 
   const [jiraProjectOptions, setJiraProjectOptions] = useState<{ key: string; name: string }[]>([]);
+  const [jiraSites, setJiraSites] = useState<JiraSiteRow[]>([]);
+  const [jiraCloudId, setJiraCloudId] = useState('');
+  const [jiraSitesErr, setJiraSitesErr] = useState('');
+  const [jiraProjectsLoading, setJiraProjectsLoading] = useState(false);
   const [jiraListErr, setJiraListErr] = useState('');
   const [jiraFetchErr, setJiraFetchErr] = useState('');
   const [jiraFetching, setJiraFetching] = useState(false);
@@ -447,26 +498,86 @@ export function ExecuteWorkflowView({
     };
   }, [jiraProjectKey, token]);
 
+  const loadJiraProjectsForSite = useCallback(
+    async (cloudId: string) => {
+      if (!token?.trim() || !cloudId.trim()) {
+        setJiraProjectOptions([]);
+        return;
+      }
+      setJiraProjectsLoading(true);
+      setJiraListErr('');
+      try {
+        const { projects } = await fetchJiraProjects(token, cloudId);
+        setJiraProjectOptions(projects.map((p) => ({ key: p.key, name: p.name || p.key })));
+      } catch (e) {
+        setJiraProjectOptions([]);
+        setJiraListErr(e instanceof Error ? e.message : String(e));
+      } finally {
+        setJiraProjectsLoading(false);
+      }
+    },
+    [token],
+  );
+
   useEffect(() => {
+    if (!token) {
+      setJiraSites([]);
+      setJiraCloudId('');
+      setJiraSitesErr('');
+      setJiraProjectOptions([]);
+      return;
+    }
     let cancelled = false;
+    setJiraSitesErr('');
     (async () => {
       try {
-        const { projects } = await fetchJiraProjects(token);
-        if (!cancelled) {
-          setJiraProjectOptions(projects.map((p) => ({ key: p.key, name: p.name || p.key })));
-          setJiraListErr('');
+        const { sites } = await fetchJiraSites(token);
+        if (cancelled) return;
+        setJiraSites(sites);
+
+        const stored = readJiraCloudId();
+        const storedValid = stored && sites.some((s) => s.cloud_id === stored) ? stored : '';
+
+        if (sites.length === 1) {
+          const only = sites[0].cloud_id;
+          writeJiraCloudId(only);
+          setJiraCloudId(only);
+          await loadJiraProjectsForSite(only);
+          return;
+        }
+
+        if (sites.length > 1) {
+          if (storedValid) {
+            setJiraCloudId(storedValid);
+            await loadJiraProjectsForSite(storedValid);
+          } else {
+            writeJiraCloudId(null);
+            setJiraCloudId('');
+            setJiraProjectOptions([]);
+          }
         }
       } catch (e) {
         if (!cancelled) {
-          setJiraProjectOptions([]);
-          setJiraListErr(e instanceof Error ? e.message : String(e));
+          setJiraSites([]);
+          setJiraSitesErr(e instanceof Error ? e.message : String(e));
         }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, loadJiraProjectsForSite]);
+
+  const handleJiraSiteChange = useCallback(
+    (cloudId: string) => {
+      writeJiraCloudId(cloudId);
+      setJiraCloudId(cloudId);
+      useWizardStore.getState().updateExecutionSetup({ projectId: '', sprint: '', feature: '' });
+      setJiraEpicOptions([]);
+      void loadJiraProjectsForSite(cloudId);
+    },
+    [setJiraEpicOptions, loadJiraProjectsForSite],
+  );
 
   useEffect(() => {
     if (!jiraProjectKey || jiraProjectKey === PROJECT_NONE) {
@@ -539,7 +650,7 @@ export function ExecuteWorkflowView({
     }
   };
 
-  const jiraApiError = jiraListErr || jiraFetchErr;
+  const jiraApiError = jiraSitesErr || jiraListErr || jiraFetchErr;
 
   const handleRunGovernance = useCallback(async () => {
     const sessionId = useOrchestrationStore.getState().sessionId;
@@ -674,6 +785,10 @@ export function ExecuteWorkflowView({
           <ExecutionSetupStep
             onFetchJira={handleFetchJira}
             onResetDefaults={resetExecutionSetupDefaults}
+            jiraSites={jiraSites}
+            jiraCloudId={jiraCloudId}
+            onJiraSiteChange={handleJiraSiteChange}
+            jiraProjectsLoading={jiraProjectsLoading}
             jiraProjectOptions={jiraProjectOptions}
             featureOptions={featureOptions}
             sprintDisplayText={sprintDisplayText}

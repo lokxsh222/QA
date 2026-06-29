@@ -1,5 +1,48 @@
 import { apiUrl } from '@/apiBase';
 
+const JIRA_CLOUD_ID_KEY = 'jira_cloud_id';
+
+/** Call once after OAuth redirect — do not re-read URL on every API call. */
+export function hydrateJiraCloudIdFromUrl(): void {
+  if (typeof window === 'undefined') return;
+  const fromUrl = new URLSearchParams(window.location.search).get('cloud_id');
+  if (fromUrl?.trim()) {
+    window.localStorage.setItem(JIRA_CLOUD_ID_KEY, fromUrl.trim());
+  }
+}
+
+export function readJiraCloudId(): string | null {
+  if (typeof window === 'undefined') return null;
+  return window.localStorage.getItem(JIRA_CLOUD_ID_KEY);
+}
+
+export function writeJiraCloudId(cloudId: string | null): void {
+  if (typeof window === 'undefined') return;
+  if (cloudId?.trim()) window.localStorage.setItem(JIRA_CLOUD_ID_KEY, cloudId.trim());
+  else window.localStorage.removeItem(JIRA_CLOUD_ID_KEY);
+}
+
+function withCloudIdQuery(path: string, cloudId: string | null | undefined): string {
+  const id = cloudId?.trim();
+  if (!id) return path;
+  const sep = path.includes('?') ? '&' : '?';
+  return `${path}${sep}cloud_id=${encodeURIComponent(id)}`;
+}
+
+export interface JiraSiteRow {
+  cloud_id: string;
+  url: string;
+  name: string;
+}
+
+/** Human-readable Jira Cloud site label (full URL, e.g. https://photon.atlassian.net). */
+export function formatJiraSiteLabel(site: Pick<JiraSiteRow, 'url' | 'name'>): string {
+  const raw = (site.url || site.name || '').trim().replace(/\/$/, '');
+  if (!raw) return site.name || 'Jira site';
+  if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+  return `https://${raw}`;
+}
+
 export interface JiraProjectRow {
   id?: string;
   key: string;
@@ -32,12 +75,19 @@ export interface JiraStoryRow {
   acceptance_criteria?: string | null;
 }
 
-async function jiraFetch(path: string, accessToken: string | null, init: RequestInit = {}): Promise<Response> {
+async function jiraFetch(
+  path: string,
+  accessToken: string | null,
+  init: RequestInit = {},
+  cloudIdOverride?: string | null,
+): Promise<Response> {
+  const cloudId = (cloudIdOverride ?? readJiraCloudId())?.trim() || null;
   const headers: Record<string, string> = {
     ...(init.headers as Record<string, string> | undefined),
     ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
   };
-  const resp = await fetch(apiUrl(path), { ...init, headers });
+  if (cloudId) headers['X-Jira-Cloud-Id'] = cloudId;
+  const resp = await fetch(apiUrl(withCloudIdQuery(path, cloudId)), { ...init, headers });
   if (resp.status === 401) {
     try {
       window.localStorage.removeItem('jira_access_token');
@@ -48,11 +98,30 @@ async function jiraFetch(path: string, accessToken: string | null, init: Request
   return resp;
 }
 
-export async function fetchJiraProjects(accessToken: string | null): Promise<{
+export async function fetchJiraSites(accessToken: string | null): Promise<{
+  sites: JiraSiteRow[];
+  activeCloudId: string;
+}> {
+  const resp = await jiraFetch('/api/jira/sites', accessToken);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error((data as { detail?: string }).detail || 'Failed to load Jira sites');
+  }
+  const sites = Array.isArray((data as { sites?: unknown }).sites)
+    ? ((data as { sites: JiraSiteRow[] }).sites as JiraSiteRow[])
+    : [];
+  const activeCloudId = String((data as { active_cloud_id?: string }).active_cloud_id || '');
+  return { sites, activeCloudId };
+}
+
+export async function fetchJiraProjects(
+  accessToken: string | null,
+  cloudId?: string | null,
+): Promise<{
   projects: JiraProjectRow[];
   jiraConfigured: boolean;
 }> {
-  const resp = await jiraFetch('/api/jira/projects', accessToken);
+  const resp = await jiraFetch('/api/jira/projects', accessToken, {}, cloudId);
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     throw new Error((data as { detail?: string }).detail || 'Failed to load Jira projects');
