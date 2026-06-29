@@ -1,5 +1,5 @@
 import { apiUrl } from '@/apiBase';
-import { hydrateJiraCloudIdFromUrl, readJiraCloudId } from '@/api/jiraBrowse';
+import { readJiraCloudId } from '@/api/jiraBrowse';
 
 /** Shape from `GET /rest/api/3/myself` (proxied as `GET /api/qa/jira/test/me`). */
 export interface JiraMyself {
