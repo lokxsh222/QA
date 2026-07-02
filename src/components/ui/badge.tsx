@@ -17,7 +17,7 @@ const badgeVariants = cva(
         tcPositive:
           'border-emerald-600/45 bg-emerald-950/35 text-emerald-400 font-semibold normal-case',
         tcNegative:
-          'border-teal-600/45 bg-teal-950/25 text-teal-300 font-semibold normal-case',
+          'border-red-600/45 bg-red-950/25 text-red-300 font-semibold normal-case',
         tcEdge:
           'border-amber-600/40 bg-amber-950/25 text-amber-200 font-semibold normal-case',
       },
