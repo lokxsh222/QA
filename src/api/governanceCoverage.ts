@@ -13,6 +13,10 @@ export interface GovernanceCoverageRequestBody {
   openapi?: Record<string, unknown>;
   /** In-memory Gherkin when Web App generation has not been persisted to the BFF workspace yet. */
   files?: GovernanceFeatureFilePayload[];
+  /** Optional; not sent from Run QA Governance UI (full audit only). Reserved for direct API use. */
+  governance_refinement_note?: string;
+  /** Optional; not sent from Run QA Governance UI. Reserved for direct API use. */
+  governance_refinement_target_types?: string[];
 }
 
 export interface GovernanceCoverageResponse {

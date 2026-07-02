@@ -9,14 +9,20 @@ import {
   mapOutputFilesToRunResult,
   mergeStoryResultIntoBulkHierarchy,
   buildGenerationItemForStoryKey,
+  mergeRefinementScenariosIntoFeatureContent,
+  primaryGeneratedFeatureContent,
   type GenerationItem,
 } from '@/lib/qaPipeline';
+import {
+  formatRefinementScopeBlock,
+  parseRefinementTargetTypes,
+} from '@/lib/refinementTargetTypes';
 import { refinementTargetStoryKeys } from '@/lib/storyKeysEligible';
 import { closeOrchestrationStream, openOrchestrationStatusStream } from '@/lib/orchestrationStream';
 import { useOrchestrationStore } from '@/store/orchestrationStore';
 import { useWizardStore } from '@/store/wizardStore';
 
-/** Re-run orchestrate with `qa_generation_refinement` for target stories (Governance step). */
+/** Re-run orchestrate with scoped `qa_generation_refinement` for target stories (Governance step). */
 export async function runGovernanceRefinement(opts: {
   message: string;
   signal?: AbortSignal;
@@ -25,6 +31,9 @@ export async function runGovernanceRefinement(opts: {
   if (!note) {
     throw new Error('Add refinement instructions before regenerating.');
   }
+
+  const targetTypes = parseRefinementTargetTypes(note);
+  const scopedNote = formatRefinementScopeBlock(note, targetTypes, 'add_only');
 
   const {
     sessionId,
@@ -87,7 +96,9 @@ export async function runGovernanceRefinement(opts: {
     const refineOne = async (item: GenerationItem): Promise<{ ok: boolean }> => {
       try {
         if (useFrontendPoc) {
-          const jiraMarkdown = `${buildUserTextFromItem(item)}\n\nGENERATION_REFINEMENT (follow strictly; prioritize these scenarios):\n${note}\n`;
+          const storyId = String(item.jira_story_id);
+          const priorContent = primaryGeneratedFeatureContent(hierarchy, storyId);
+          const jiraMarkdown = `${buildUserTextFromItem(item)}\n\n${scopedNote}\n`;
           const poc = await jsonRequest<{
             files?: { path?: string; content?: string }[];
           }>(apiUrl('/api/qa/frontend-poc/generate'), {
@@ -101,15 +112,23 @@ export async function runGovernanceRefinement(opts: {
             signal: opts.signal,
           });
           const files = Array.isArray(poc?.files) ? poc.files : [];
+          const mergedFiles: { path?: string; content?: string }[] = [];
           for (const fileEntry of files) {
-            const content = fileEntry?.content || '';
+            let content = fileEntry?.content || '';
             if (!content.trim()) continue;
+            if (priorContent?.trim()) {
+              content = mergeRefinementScenariosIntoFeatureContent(
+                priorContent,
+                content,
+                targetTypes
+              );
+            }
             const fileName =
               (fileEntry?.path && fileEntry.path.split('/').pop()) || 'generated.feature';
             try {
               await putFeatureFile({
                 session_id: sessionId,
-                story_id: String(item.jira_story_id),
+                story_id: storyId,
                 file_name: fileName,
                 content,
                 jira_key: item.key ?? undefined,
@@ -117,8 +136,12 @@ export async function runGovernanceRefinement(opts: {
             } catch (persistErr) {
               console.warn('Failed to persist refined frontend POC feature file', persistErr);
             }
+            mergedFiles.push({
+              path: fileEntry?.path || fileName,
+              content,
+            });
           }
-          const mapped = mapOutputFilesToRunResult(item, files, {});
+          const mapped = mapOutputFilesToRunResult(item, mergedFiles, {});
           if (mapped.scCount === 0) {
             throw new Error(
               'Frontend POC returned no scenarios after refinement. Check FRONTEND_POC_URL and Azure OpenAI on the BFF.'
@@ -135,8 +158,11 @@ export async function runGovernanceRefinement(opts: {
             story_id: String(item.jira_story_id),
             api_base_url: item.testing_url,
             user_text: buildUserTextFromItem(item),
-            qa_generation_refinement: note,
+            qa_generation_refinement: scopedNote,
           };
+          if (targetTypes?.length) {
+            body.qa_refinement_target_types = targetTypes;
+          }
           if (Array.isArray(prior) && prior.length > 0) {
             body.qa_accumulate_intents = true;
             body.prior_intent_plan = prior;

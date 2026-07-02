@@ -1,6 +1,10 @@
 import type { GherkinFeature, GherkinScenario } from '@/lib/gherkin';
 import { listScenarioLabelsFromBehaveReport } from '@/lib/behaveReport';
 import { parseGherkin, serializeGherkin } from '@/lib/gherkin';
+import {
+  classificationFromTags,
+  type ScenarioKind,
+} from '@/lib/refinementTargetTypes';
 
 export interface GenerationItem {
   jira_story_id: string;
@@ -464,6 +468,42 @@ export function getMappedParsedFeaturesForFile(
     }
   }
   return null;
+}
+
+/** Append refinement scenarios into existing Gherkin (dedupe by scenario title). */
+export function mergeRefinementScenariosIntoFeatureContent(
+  existingContent: string,
+  newContent: string,
+  targetTypes?: ScenarioKind[] | null
+): string {
+  const existing = parseGherkin(existingContent);
+  const incoming = parseGherkin(newContent);
+  if (!existing.length) return newContent;
+  if (!incoming.length) return existingContent;
+
+  const primary = existing[0];
+  const newScenarios: GherkinScenario[] = [];
+  for (const feat of incoming) {
+    for (const sc of feat.scenarios || []) {
+      if (targetTypes?.length) {
+        const kind = classificationFromTags(sc.tags);
+        if (!targetTypes.includes(kind)) continue;
+      }
+      newScenarios.push(sc);
+    }
+  }
+  if (!newScenarios.length) return existingContent;
+
+  const existingNames = new Set(
+    (primary.scenarios || []).map((s) => String(s.name || '').trim().toLowerCase()).filter(Boolean)
+  );
+  for (const sc of newScenarios) {
+    const key = String(sc.name || '').trim().toLowerCase();
+    if (!key || existingNames.has(key)) continue;
+    primary.scenarios.push(sc);
+    existingNames.add(key);
+  }
+  return serializeGherkin(existing);
 }
 
 /** Feature file payloads for governance coverage (path + raw Gherkin content). */

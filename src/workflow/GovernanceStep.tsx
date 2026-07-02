@@ -82,7 +82,11 @@ export function GovernanceStep({
         <h3 className="text-lg font-semibold text-foreground tracking-tight">QA Governance</h3>
         <p className="text-xs text-muted-foreground leading-snug max-w-2xl">
           Nine governance dimensions including positive (happy-path) and negative testing, CLEAR design quality, and
-          cross-cutting areas. Detail scores below; the headline score is a weighted blend.
+          cross-cutting areas. Detail scores below; the headline score is a weighted blend.{' '}
+          <strong className="font-medium text-foreground/90">Run QA Governance</strong> (Generate step) always scores all
+          nine dimensions on the current suite. Refinement notes under{' '}
+          <strong className="font-medium text-foreground/90">Refine &amp; Regenerate</strong> only steer test generation,
+          not scoring.
         </p>
         <div
           className={cn(
@@ -246,8 +250,9 @@ export function GovernanceStep({
           <DialogHeader>
             <DialogTitle>Refine &amp; Regenerate</DialogTitle>
             <DialogDescription>
-              Tell us what to improve—ambiguous requirements, weak coverage, flaky scenarios, or test data concerns.
-              We&apos;ll use this to steer the next regeneration pass.
+              Tell us what to improve—e.g. &quot;increase edge case coverage&quot;, expand negative paths,
+              or clarify acceptance criteria. Only the requested test types (positive, negative, or edge)
+              will be added on regeneration.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
@@ -256,7 +261,7 @@ export function GovernanceStep({
             </label>
             <Textarea
               id="governance-refine-note"
-              placeholder="e.g. Expand negative paths for OTP expiry; clarify lock-out messaging in AC-03; add API 429 coverage…"
+              placeholder="e.g. Increase edge case coverage for pagination limits and empty states…"
               value={draftNote}
               onChange={(e) => setDraftNote(e.target.value)}
               className="min-h-[140px] dark:bg-black/35 dark:border-border"
