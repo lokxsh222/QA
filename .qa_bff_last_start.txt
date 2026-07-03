@@ -1,0 +1,2 @@
+pid=31468
+main=C:\Users\dinesh_ko\Downloads\QA-Agent\QA-Agent-Backend\app\main.py
