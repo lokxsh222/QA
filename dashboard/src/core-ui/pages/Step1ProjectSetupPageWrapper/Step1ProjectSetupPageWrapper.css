@@ -1,0 +1,44 @@
+/* Page-scoped styles for Step1_ProjectSetup */
+.Step1ProjectSetupPageWrapper {
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+  container-name: step1-setup;
+}
+
+/* Core form fields shrink with the wizard panel instead of overflowing */
+.step1-form-field {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  width: 100%;
+}
+
+.step1-form-field :is(input, textarea, button[role='combobox']) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Domain + Platform: stack when the wizard panel is narrow (e.g. rect-flow panel expanded) */
+.step1-domain-platform-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  min-width: 0;
+}
+
+.step1-domain-platform-row > * {
+  min-width: 0;
+}
+
+@container step1-setup (min-width: 520px) {
+  .step1-domain-platform-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 639px) {
+  .step1-domain-platform-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -1,0 +1,34 @@
+.dashboard-page {
+  --dashboard-accent: #e8b867;
+  --dashboard-accent-muted: rgba(232, 184, 103, 0.15);
+  --dashboard-accent-border: rgba(232, 184, 103, 0.45);
+}
+
+.dashboard-page__welcome-name {
+  background: linear-gradient(to right, hsl(var(--primary) / 0.8), hsl(var(--primary)));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dashboard-page__filter-selected {
+  background-color: var(--dashboard-accent-muted);
+  border-color: var(--dashboard-accent-border);
+}
+
+.dashboard-page__gauge-fill {
+  stroke: var(--dashboard-accent);
+}
+
+.dashboard-page__star-filled {
+  fill: var(--dashboard-accent);
+  stroke: var(--dashboard-accent);
+}
+
+.dashboard-page__productivity-icon {
+  color: color-mix(in srgb, var(--dashboard-accent) 22%, transparent);
+}
+
+.dashboard-page__productivity-zap {
+  color: var(--dashboard-accent);
+}

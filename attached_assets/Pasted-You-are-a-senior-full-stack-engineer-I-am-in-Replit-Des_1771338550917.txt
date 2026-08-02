@@ -1,0 +1,351 @@
+You are a senior full-stack engineer. I am in Replit “Design mode” (AI builder). Build a complete DEMO web app (no real LLM calls) that showcases an AI-agent workflow turning PRD/inputs into Epics → Features → User Stories + AC → Gherkin → Test Cases → QA Governance → Jira Push.
+
+The demo MUST feel like n8n / Make.com in real time:
+- A “Super Agent” orchestrates sub-agents.
+- Agent-to-agent communication and handoffs are visible.
+- A live workflow graph updates as events stream (not after the run finishes).
+- Users can click nodes, inspect messages, and retry an agent with feedback (reruns downstream only).
+- Dark mode default.
+
+TECH STACK (must):
+- Vite + React + TypeScript
+- Tailwind (dark mode using class strategy; default ON)
+- Zustand for state
+- React Flow for workflow graph
+- SSE (Server-Sent Events) for real-time orchestration events from a mock backend
+- Local persistence with localStorage
+
+Build everything in one Replit project that runs with one command.
+
+========================================================
+1) APP STRUCTURE (FILES/FOLDERS)
+========================================================
+Use this structure:
+
+/client
+  /src
+    /components
+      AppShell.tsx
+      Stepper.tsx
+      OrchestrationPanel.tsx
+      OrchestrationFlowGraph.tsx
+      AgentInspector.tsx
+      FeedbackRetryModal.tsx
+      DiffView.tsx
+      FileUploadMock.tsx
+    /pages
+      Step1_ProjectSetup.tsx
+      Step2_IngestionParse.tsx
+      Step3_PRDStructuring.tsx
+      Step3_5_PRDPreview.tsx
+      Step4_CapabilitySelect.tsx
+      Step5_EpicsFeatures.tsx
+      Step6_UserStories.tsx
+      Step7_GherkinTestCases.tsx
+      Step8_QAGovernance.tsx
+      Step9_JiraExport.tsx
+    /store
+      wizardStore.ts
+      orchestrationStore.ts
+    /lib
+      theme.ts
+      seeded.ts
+      diff.ts
+      mockArtifacts.ts
+  index.html
+  main.tsx
+  App.tsx
+  styles.css
+
+/server
+  index.ts
+  sse.ts
+  mockOrchestrator.ts
+  mockArtifactGenerators.ts
+
+Important: This is a demo; keep backend minimal. SSE must be reliable.
+
+========================================================
+2) CORE UX: WIZARD (LEFT) + ORCHESTRATION (RIGHT)
+========================================================
+Layout:
+- AppShell: top header + two columns.
+- Header: “StoryForge AI (Demo)” + Theme toggle + Run status chip.
+- Left column: Wizard step content with top Stepper.
+- Right column: Orchestration panel ALWAYS visible.
+
+Wizard Steps (must implement all):
+1. Project Setup
+2. Ingestion & Parse
+3. PRD Structuring & Refinement
+3.5 PRD Preview & Download
+4. Capability Selection
+5. Epics & Features
+6. User Stories + AC
+7. Gherkin + Test Cases
+8. QA Governance Gate
+9. Jira Push / Export
+
+Stepper:
+- Shows steps and current step.
+- Allows Back/Next.
+- Allows jump to a future step; Super Agent should auto-run prerequisites (and user sees it in orchestration).
+
+========================================================
+3) ORCHESTRATION MUST LOOK LIKE n8n/Make.com
+========================================================
+Right panel contains:
+
+TOP (65% height): “Orchestration Flow” graph (React Flow)
+BOTTOM (35%): Agent Inspector (selected node)
+
+Graph style:
+- Tree layout with Super Agent at top.
+- Sub-agents below it in vertical pipeline order.
+- Edges animate when active (like data flowing).
+- The currently running node pulses and glows.
+- Completed nodes turn green.
+- Human-needed nodes turn yellow.
+- Warning nodes orange.
+- Failed nodes red.
+
+Agent Nodes (IDs MUST match):
+super
+struct
+quality
+export
+decomp
+stories
+gherkin
+tests
+qa
+jira
+
+Node labels:
+Super Agent
+Requirement Structuring Agent
+PRD Quality Agent
+PRD Export Agent
+Decomposition Agent
+Story Generator Agent
+Gherkin Agent
+Test Case Agent
+QA Governance Agent
+Jira Sync Agent
+
+Edges:
+super -> struct
+super -> quality
+super -> export
+super -> decomp
+super -> stories
+super -> gherkin
+super -> tests
+super -> qa
+super -> jira
+
+PLUS (important for “agent-to-agent” feel):
+Add faint “handoff” edges (pipeline chain):
+struct -> quality -> export -> decomp -> stories -> gherkin -> tests -> qa -> jira
+These are normally muted, but the active one glows when the run moves along.
+
+Agent-to-agent communication visibility:
+- Each time a node completes, emit a “MESSAGE” event like:
+  “Structuring Agent -> Quality Agent: SRM_JSON ready (sections=12, caps=4)”
+- Show these as small “message chips” flowing along the active edge in the graph AND in the inspector feed.
+
+========================================================
+4) REAL-TIME EVENT STREAMING (SSE) — MUST WORK
+========================================================
+Backend must expose:
+GET /api/stream?runId=...  (SSE)
+
+SSE headers:
+Content-Type: text/event-stream
+Cache-Control: no-cache
+Connection: keep-alive
+
+Events must be sent progressively with delays (NOT all at once).
+
+Event schema (JSON in SSE data):
+{
+  runId: string,
+  type: "RUN_STARTED" | "AGENT_STARTED" | "AGENT_PROGRESS" | "AGENT_MESSAGE" | "AGENT_COMPLETED" |
+        "ARTIFACT_CREATED" | "WARNING_RAISED" | "HUMAN_INPUT_REQUIRED" | "RUN_FAILED" | "RUN_COMPLETED" | "RETRY_TRIGGERED",
+  timestamp: ISO string,
+  agentName?: string,         // exact label above
+  agentId?: string,           // must be one of node IDs
+  stepId?: number,            // 1..9
+  message: string,
+  payload?: {
+    inputsUsed?: string[],
+    outputsCreated?: string[],
+    warnings?: string[],
+    score?: number,
+    risk?: number,
+    tokens?: number,
+    latencyMs?: number
+  }
+}
+
+Important: Also stream AGENT_MESSAGE events for agent-to-agent comms:
+- fromAgentId
+- toAgentId
+- content
+
+If SSE fails or no events arrive within 1s after starting a run:
+- Use a FALLBACK “local event generator” (client-side) so demo always shows agents running.
+But prefer SSE; fallback only if SSE not connected.
+
+========================================================
+5) STATE MANAGEMENT (Zustand) — SINGLE SOURCE OF TRUTH
+========================================================
+wizardStore:
+- currentStep (1..9)
+- projectSetup fields
+- selectedCapabilityId
+- editedEpicFeatureTree
+- selectedStoryId
+- toggles (grounded, outputs)
+- volume limits
+
+orchestrationStore:
+- currentRunId
+- runs[] (history)
+- events[] (append only)
+- statusByAgentId: Record<agentId, "queued"|"running"|"success"|"warning"|"human"|"failed">
+- activeAgentId
+- activeHandoffEdge (from->to)
+- selectedAgentId
+- agentMetaById (last message, inputs, outputs, tokens, latency, warnings)
+- artifactsById (versioned artifacts)
+- diffPairs (before/after references)
+
+Persist both stores to localStorage.
+
+========================================================
+6) ARTIFACTS (MOCK BUT REALISTIC)
+========================================================
+Generate deterministic mock artifacts using seeded randomness:
+seed = projectName
+
+Artifacts:
+SRM_JSON
+STRUCTURED_PRD (sections + sectionIds)
+PRD_EXPORT_PDF (downloadable file endpoint)
+PRD_EXPORT_DOCX (downloadable file endpoint)
+CAPABILITIES (with risk, requirementCount)
+EPIC_FEATURE_TREE
+USER_STORIES (with AC text + traceabilityIds + confidence + qualityScore)
+GHERKIN_SCENARIOS
+TEST_CASES
+COVERAGE_MATRIX
+QA_REPORT (risk breakdown)
+JIRA_PAYLOAD (dry run)
+JIRA_RESULT (mock created IDs)
+
+Grounded generation rule:
+- Every generated story must map to a PRD sectionId.
+- If cannot map, put into “Unmapped Suggestions” tab and do not include by default.
+
+========================================================
+7) STEP DETAILS (WHAT TO BUILD)
+========================================================
+Step 1: Project Setup
+- fields: project name, domain dropdown (standard list + other), platform dropdown
+- persona: auto-extract toggle, manual add
+- PRD available toggle; file upload mock; alternative input textareas
+- standards profile dropdown
+- outputs checkboxes
+- volume limits numbers
+- grounded generation toggle (default ON)
+CTA: Start Processing
+- creates runId
+- sets currentRunId in orchestrationStore
+- starts SSE subscription (root bridge)
+- triggers backend orchestrator run for steps 2-3 automatically
+- navigates to Step 2
+
+Step 2: Ingestion & Parse
+- show input summary
+- show “detected doc types” mock
+- show extraction results (counts) from artifacts
+CTA: Continue to Step 3
+
+Step 3: PRD Structuring & Refinement
+- show structured PRD sections and highlights
+- PRD Quality Score and breakdown
+If score < 75:
+- show clarification questions (HUMAN_INPUT_REQUIRED)
+- allow user answer
+- clicking “Refine” triggers retry run of quality agent and updates PRD (new artifact version)
+
+Step 3.5: PRD Preview & Download
+- clean PRD preview
+- buttons: Download PDF, Download DOCX (real downloads via server endpoint)
+- Lock Baseline (creates baselineId stored in artifact metadata)
+CTA: Proceed to Step 4
+
+Step 4: Capability Selection
+- table: capability name, req count, risk rating, confidence
+- default select one
+CTA: Generate Epics & Features (triggers orchestrator decomp)
+
+Step 5: Epics & Features
+- editable tree UI
+CTA: Generate User Stories
+
+Step 6: User Stories + AC
+- list grouped by feature
+- each story shows: As a/I want/So that, AC bullets, traceability ids, confidence, quality score
+- tabs: “Mapped Stories” and “Unmapped Suggestions”
+- feedback+retry: select story or feature -> open modal -> submit feedback -> triggers RETRY_TRIGGERED -> reruns stories+downstream
+- show DiffView comparing before/after
+
+Step 7: Gherkin + Test Cases
+- show scenarios + structured test cases
+- feedback+retry supported
+- coverage counts
+
+Step 8: QA Governance
+- show risk score + formula breakdown
+- NFR coverage %, edge-case coverage %
+- if risk > threshold, require “Human Review” acknowledgement and feedback loop
+CTA: Approve and continue
+
+Step 9: Jira Export
+- Dry run preview payload JSON
+- “Push to Jira (mock)” generates mock IDs
+- Export bundle downloads: stories.json, gherkin.txt, testcases.json, qa_report.json
+
+========================================================
+8) “AGENTS IN ACTION” REQUIREMENT (MOST IMPORTANT)
+========================================================
+When any step triggers a run, user MUST SEE:
+- The running node pulse immediately (within 200ms)
+- Active edge animation from previous node to next
+- Agent-to-agent message chips (“handoff messages”) moving
+- The Inspector feed updating with messages in real time
+- A small “Debug Live Events (last 20)” list under the graph (optional but recommended)
+This removes doubt that anything is happening.
+
+Implement time staggering:
+- Each agent: start -> progress -> message -> complete
+- 500–900ms per agent + 150–300ms between agents
+
+========================================================
+9) IMPLEMENTATION NOTES (IMPORTANT)
+========================================================
+- SSE subscription must be mounted ONCE at root: OrchestrationSSEBridge in App.tsx.
+- Do NOT start EventSource inside step pages.
+- Ensure mapping between agentName and agentId is correct.
+- If SSE doesn’t connect quickly, automatically fall back to a client-side event generator so demo never appears dead.
+
+========================================================
+10) RUN COMMANDS + README
+========================================================
+- Provide scripts to run client+server.
+- Add README with a 5-minute demo script and click path.
+
+Deliverable:
+A working demo app where a user can go through the wizard end-to-end AND clearly observe real-time orchestration like n8n/Make.com, with visible agent-to-agent communication and reruns.

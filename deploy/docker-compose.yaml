@@ -1,0 +1,23 @@
+# Local PostgreSQL for phtnai-agentic-ai (Option B / DATABASE_URL).
+# Usage: docker compose up -d
+# Connection: postgresql://ba_automation:localdev@127.0.0.1:5432/ba_automation?sslmode=disable
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: phtnai-agentic-ai-postgres
+    environment:
+      POSTGRES_USER: ba_automation
+      POSTGRES_PASSWORD: localdev
+      POSTGRES_DB: ba_automation
+    ports:
+      - "5432:5432"
+    volumes:
+      - phtnai_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ba_automation -d ba_automation"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  phtnai_pg_data:
